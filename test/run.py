@@ -51,7 +51,7 @@ class Box:
 
     def __init__(self, folder, shell="sh", awk="awk"):
         self.shell, self.awk = shell, awk
-        self.folder, self.project, self.home, self.bin = folder, folder / "my project", folder / "home", folder / "bin"
+        self.folder, self.project, self.home, self.bin = folder, folder / "my! project", folder / "home", folder / "bin"
         (self.home / ".local/bin").mkdir(parents=True)
         self.project.mkdir()
         self.bin.mkdir()
@@ -95,16 +95,28 @@ class Box:
         import pty
         import termios
         leader, follower = pty.openpty()
+        shown = bytearray()
+
+        def read():  # to the mark; macOS closes the terminal with the tool, so there it reads to the end
+            try:
+                while not shown.endswith(b"\0") and (part := os.read(leader, 65536)):
+                    shown.extend(part)
+            except OSError:
+                pass
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
         done = subprocess.run([*self.shell.split(), str((project or self.project) / "RUNME.cmd"), *args], cwd=self.folder,
                               env=self.env(**env), stdin=follower if stdin is None else stdin, stdout=subprocess.PIPE, stderr=follower, timeout=60,
                               start_new_session=True, preexec_fn=lambda: fcntl.ioctl(2, termios.TIOCSCTTY, 0))
-        os.write(follower, b"\0")
-        shown = b""
-        while not shown.endswith(b"\0"):
-            shown += os.read(leader, 65536)
-        os.close(leader)
+        try:
+            os.write(follower, b"\0")
+        except OSError:
+            pass
         os.close(follower)
-        done.shown = shown[:-1].decode().replace("\r\n", "\n")
+        reader.join(10)
+        assert not reader.is_alive(), "the terminal did not end"
+        os.close(leader)
+        done.shown = shown.decode().rstrip("\0").replace("\r\n", "\n")
         return done
 
     def calls(self):
@@ -342,7 +354,7 @@ def case_no_way_to_install_says_so_and_does_not_run_the_tool(box):
 
 
 def case_winget_then_the_path_of_the_registry(box):
-    script(box.bin / "winget", '#!/bin/sh\necho "winget $*" >>"$HOME/calls"\nmkdir -p "$HOME/later"\ncp "$HOME/../my project/tool" "$HOME/later/go"\n')
+    script(box.bin / "winget", '#!/bin/sh\necho "winget $*" >>"$HOME/calls"\nmkdir -p "$HOME/later"\ncp "$HOME/../my! project/tool" "$HOME/later/go"\n')
     script(box.bin / "cygpath", '#!/bin/sh\ncase $1 in -m) echo "$2" ;; -p) echo "$HOME/later" ;; esac\n')
     script(box.bin / "powershell", '#!/bin/sh\nprintf "C:\\\\later\\r\\n"\n')
     box.yaml("need: go", "run: go $here")
@@ -638,7 +650,7 @@ def case_the_file_keeps_the_rules_of_its_three_shells(box):
     assert text.startswith(':<<"::SH"\n@echo off\n') and text.count("\n::SH\n") == 1
     batch = text.split("\n::SH\n")[0]
     assert not re.search(r"(?mi)^\s*:[a-z]|\bgoto\b|\bcall\b", batch), "cmd can miss a label in a file with LF line ends"
-    assert batch.endswith("& exit /b"), "cmd reads nothing more from a file that an update replaced"
+    assert batch.endswith("& exit /b !errorlevel!"), "cmd reads nothing more from a file that an update replaced"
     depth = 0
     for line in batch.splitlines()[1:]:
         code = re.sub(r'"[^"]*"', "", line)
@@ -693,10 +705,10 @@ def windows_powershell_passes_every_word(box):
 def windows_gits_bash_passes_every_word(box):
     env = windows_box(box)
     git = Path(shutil.which("git")).resolve().parents[1]
-    for start, words in (('"$R"', ["a b", "*", "it's"]), ('sh "$R"', ["a b", "*", "it's", "/x"])):  # bash itself changes /x for a .cmd
-        done = subprocess.run([str(git / "bin/bash.exe"), "-c", f"{start} {shlex.join(words)}; exit $?"], cwd=box.folder,
-                              env={**env, "TOOL_EXIT": "7", "R": (box.project / "RUNME.cmd").as_posix()}, capture_output=True, text=True)
-        answer(done, words, box.folder)
+    words = ["a b", "*", "it's", "/x"]
+    done = subprocess.run([str(git / "bin/bash.exe"), "-c", f'sh "$R" {shlex.join(words)}; exit $?'], cwd=box.folder,
+                          env={**env, "TOOL_EXIT": "7", "R": (box.project / "RUNME.cmd").as_posix()}, capture_output=True, text=True)
+    answer(done, words, box.folder)
 
 
 def windows_a_missing_git_comes_from_winget(box):

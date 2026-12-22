@@ -1,7 +1,7 @@
 # RUNME: what you get, and what you decide
 
-**It works on Linux: one file starts all your tools. Windows and macOS are not tried yet. Do not roll it out before the
-first test run on GitHub is green.**
+**It works on Linux: one file starts all your tools. The first version also ran on real Windows and showed one fault, which
+is repaired but not tried there again. macOS is open. Do not roll it out before the tests on GitHub are green.**
 
 ## What it is
 
@@ -39,15 +39,18 @@ I tried each one on a copy. Your repositories are unchanged.
 
 ## What is not proven
 
-- **Windows.** The first 25 lines are for Windows only. They ran only in Wine, a Windows imitation, with a stand-in for Git.
-- **macOS.** I tested its old shell, not the system.
-- **Real installs.** Only uv came through its real installer. apt, dnf, brew and winget were stand-ins.
-- The test file for GitHub covers all of this except brew. It has never run.
+The first version, without the repairs of the reviews, ran on GitHub. Ubuntu, Debian and Fedora were green, with real
+installs of Git, Go, Node and uv. On Windows a real install of uv worked and every word arrived. Open are:
+
+- **Windows.** RUNME always reported success, also when the tool failed. This is repaired and works in Wine, a Windows
+  imitation. The real Windows has not run the repaired version.
+- **macOS.** The first run did not end after 10 minutes. I think the test program hung, not RUNME, and changed it. I could
+  not try it. brew was only a stand-in.
 
 ## Your decisions
 
-1. **A repository of its own?** `mb-89/runme` exists and is empty. Proposal: yes, put this there and let the tests run on
-   Windows and macOS. RUNME looks there for its own new versions, so the repository must be public.
+1. **The first release?** `mb-89/runme` is public and holds the first version, without the repairs. Proposal: put the
+   repaired version there, and give it the tag `v1` when all three systems are green. RUNME looks for that tag.
 2. **`se.yaml` in tools that are not SE projects?** Today SE takes every repository with a `se.yaml` as its project, and
    it tells people to remove the section. Proposal: keep `se.yaml` everywhere and change SE first: it accepts the section,
    and a `se.yaml` with only `runme:` is no SE project. The other way is a file `runme.yaml`: no change in SE, one name more.

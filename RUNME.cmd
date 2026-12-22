@@ -18,10 +18,12 @@ if not defined bash (
   exit /b 2
 )
 rem The words go over in a variable: the bash would expand a * and change quotes. The last line is one line, since an
-rem update may replace this file while it runs.
+rem update may replace this file while it runs. Its !errorlevel! is the exit code of the tool.
 set "me=%~f0"
+set "me=%me:\=/%"
 set RUNME_LINE=%*
-"%bash%" "%me:\=/%" & exit /b
+setlocal EnableDelayedExpansion
+"!bash!" "!me!" & exit /b !errorlevel!
 ::SH
 # RUNME starts the tool in this folder: it installs the programs that are missing, prepares the tool, and runs it with
 # every word you typed, in your folder. RUNME is the same file in every project. The project says what to do in the

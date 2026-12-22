@@ -17,6 +17,7 @@ To take RUNME into a project: copy `RUNME.cmd`, keep it executable, write the se
 a machine with SE, read "SE" in [DESIGN.md](DESIGN.md) first.
 
 A program (a service, a hook, Python) starts it as `sh RUNME.cmd`: the file has no `#!` line, because cmd reads it too.
+Use `sh RUNME.cmd` in Git's bash on Windows as well: that bash loses the quotes when it starts a `.cmd` file itself.
 
 RUNME runs the commands of the project it is in. Read the section before the first start, as you would read a Makefile.
 
