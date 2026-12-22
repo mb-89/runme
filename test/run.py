@@ -6,32 +6,36 @@ may use. The network is a git repository on this disk, which git's insteadOf put
 On Windows other cases run: RUNME.cmd from cmd, PowerShell and Git's bash, with the real Git.
 """
 import concurrent.futures
+import http.server
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNME = (ROOT / "RUNME.cmd").read_bytes()
 SOURCE = "https://github.com/mb-89/runme"
-VERSION = int(re.search(rb"^version=(\d+)$", RUNME, re.M)[1])
+VERSION = int(re.search(rb"^_?version=(\d+)$", RUNME, re.M)[1])
 WINDOWS = os.name == "nt"
-TOOLS = ("awk cat chmod cksum cp cut date dirname env git grep head mkdir mv rm sed sh sleep sort tail touch tr "
+TOOLS = ("awk cat chmod cksum cp cut date dirname env git grep head mkdir mv readlink rm sed sh sleep sort tail touch tr "
          "ls").split()
 TOOL = '#!/bin/sh\necho "pwd=$(pwd)"\nfor a in "$@"; do printf "[%s]\\n" "$a"; done\nexit "${TOOL_EXIT:-0}"\n'
 # A package manager that writes down each call, and "installs" a word of its line as a program.
 MANAGER = """#!/bin/sh
 echo "NAME $*" >>"$HOME/calls"
 [ ! -e "$HOME/NAME-fails" ] || exit 3
-[ ! -e "$HOME/no-list" ] || case $1 in update) rm "$HOME/no-list"; exit ;; *) echo "E: Unable to locate package"; exit 100 ;; esac
+[ ! -e "$HOME/no-list" ] || case "$*" in *update*) rm "$HOME/no-list"; exit ;; *) echo "E: Unable to locate package"; exit 100 ;; esac
 echo "NAME says hi"
-for p in "$@"; do case $p in -* | install | update | winget | *[!A-Za-z0-9.-]*) continue ;; esac
+for p in "$@"; do case $p in -* | install | update | winget | 300 | *[!A-Za-z0-9.-]*) continue ;; esac
   printf '#!/bin/sh\\necho "%s ran"\\n' "$p" >"$HOME/.local/bin/$p"; chmod +x "$HOME/.local/bin/$p"; done
 """
 
@@ -85,15 +89,15 @@ class Box:
         return subprocess.run(command, cwd=cwd or self.folder, env=self.env(**env), text=True, capture_output=True,
                               timeout=60, **{k: v for k, v in extra.items() if v is not None})
 
-    def terminal(self, *args, project=None, **env):
+    def terminal(self, *args, project=None, stdin=None, **env):
         """Runs in a terminal that closes when the tool ends; answers what the terminal shows."""
         import fcntl
         import pty
         import termios
         leader, follower = pty.openpty()
         done = subprocess.run([*self.shell.split(), str((project or self.project) / "RUNME.cmd"), *args], cwd=self.folder,
-                              env=self.env(**env), stdin=follower, stdout=subprocess.PIPE, stderr=follower, timeout=60,
-                              start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+                              env=self.env(**env), stdin=follower if stdin is None else stdin, stdout=subprocess.PIPE, stderr=follower, timeout=60,
+                              start_new_session=True, preexec_fn=lambda: fcntl.ioctl(2, termios.TIOCSCTTY, 0))
         os.write(follower, b"\0")
         shown = b""
         while not shown.endswith(b"\0"):
@@ -127,13 +131,13 @@ class Box:
         self.git("clone", "-q", str(origin), str(self.project), cwd=self.folder)
         return origin
 
-    def source(self, *versions, text=None):
+    def source(self, *versions):
         """The repository of RUNME, with a tag for each version."""
         folder = self.folder / "source"
         folder.mkdir()
         self.git("init", "-qb", "main", cwd=folder)
         for v in versions:
-            self.commit(folder, runme=text or RUNME.decode().replace(f"\nversion={VERSION}\n", f"\nversion={v}\n"), v=str(v))
+            self.commit(folder, runme=RUNME.decode().replace(f"version={VERSION}\n", f"version={v}\n"), v=str(v))
             self.git("tag", f"v{v}", cwd=folder)
         self.address(str(folder))
 
@@ -146,9 +150,16 @@ class Box:
         for _ in range(100):
             files = [f for f in cache.glob("*") if f.suffix == ""] if cache.exists() else []
             if files or not wait:
-                return files[0].read_text() if files else None
+                return files[0].read_text().strip() if files else None
             time.sleep(0.05)
         raise AssertionError("the look did not end")
+
+    def told(self, **env):
+        """What the next start says after a look that is due now."""
+        self.tomorrow()
+        self.terminal(**env)
+        self.news()
+        return self.terminal(**env).shown
 
     def tomorrow(self):
         for f in (self.home / ".cache/runme").glob("*.day"):
@@ -199,20 +210,76 @@ def case_runmes_own_words(box):
     box.yaml("prepare: touch made", "run: sh $here/tool")
     done = box.run("--runme", "setup")
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "") and (box.project / "made").exists()
-    refused(box.run("--runme"), "setup, update or update-runme")
-    refused(box.run("--runme", "help"), '"help"')
+    for words in ([], ["help"], ["setup", "install"], ["update", "x"]):
+        refused(box.run("--runme", *words), "after --runme comes one word: setup or update")
     assert "[setup]" in box.run("setup").stdout, "setup alone is the tool's word"
 
 
+def case_the_tool_gets_the_persons_variables(box):
+    names = sorted({*re.findall(r"\b([a-z]+)=", RUNME.decode()), *"version source p new old run word news how pm IFS".split()} - {"here", "bash"})
+    script(box.project / "tool", "#!/bin/sh\nenv\n")
+    box.yaml("need: sh", "prepare: true", "run: sh $here/tool")
+    got = box.run(**{n: "mine" for n in names if n != "IFS"}).stdout.splitlines()
+    lost = [n for n in names if n != "IFS" and f"{n}=mine" not in got]
+    assert not lost and f"here={box.project}" in got, (lost, got)
+
+
+def case_every_line_has_the_same_rules(box):
+    """$here is one word without quotes, a star stays a star, and a variable that is not set is empty."""
+    script(box.project / "show", "#!/bin/sh\nfor a in \"$@\"; do echo \"[$a]\"; done\n")
+    line = "sh $here/show $here/a $V x*y $NOT_SET z"
+    (box.project / "xy").touch()
+    want = f"[{box.project}/a]\n[1 2]\n[x*y]\n[z]\n"
+    box.yaml(f"prepare: {line}", f"run: {line}")
+    done = box.run(cwd=box.project, V="1 2")
+    assert (done.stdout, done.stderr) == (want, want), (done.stdout, done.stderr)
+
+
+def case_run_is_one_program(box):
+    for line in ("sh $here/tool a && sh $here/tool b", "sh $here/tool; true", "sh $here/tool | cat", "A=1 sh $here/tool", "cd x", "exec sh"):
+        box.yaml(f"run: {line}")
+        refused(box.run(), "se.yaml, line 2: ", "run: takes one program", "env NAME=value")
+    box.yaml("run: env TOOL_EXIT=5 sh $here/tool a=b")
+    assert box.run().returncode == 5
+
+
+def case_a_link_to_runme_starts_the_tool(box):
+    box.yaml("run: sh $here/tool")
+    links = box.folder / "links"
+    (links / "in").mkdir(parents=True)
+    (links / "RUNME.cmd").symlink_to("in/second")
+    (links / "in/second").symlink_to(box.project / "RUNME.cmd")
+    done = box.run("a", project=links)
+    assert done.stdout.endswith("[a]\n"), done.stderr
+    done = subprocess.run([*box.shell.split(), "RUNME.cmd", "b"], cwd=links, env=box.env(), capture_output=True, text=True)
+    assert done.stdout.endswith("[b]\n"), done.stderr
+
+
+def case_runme_with_windows_line_ends_says_so(box):
+    box.yaml("run: sh $here/tool")
+    (box.project / "RUNME.cmd").write_bytes(RUNME.replace(b"\n", b"\r\n"))
+    refused(box.run(), "Windows line ends", ".gitattributes")
+
+
+def case_runme_may_be_written_over_while_it_runs(box):
+    (box.project / "longer").write_bytes(RUNME.replace(b"\n::SH\n", b"\n::SH\n# " + b"longer " * 13 + b"\n"))
+    box.yaml("prepare: cat longer >RUNME.cmd", "run: sh $here/tool")
+    for _ in range(2):
+        done = box.run("a")
+        assert done.stdout.endswith("[a]\n") and done.stderr == "", done.stderr
+
+
 # --- the programs ---
+
+APT = "apt-get -o DPkg::Lock::Timeout=300 install -y -q "  # waits while another start installs
 
 def case_apt_as_root_without_sudo_then_the_tool(box):
     box.fake("apt-get", "dnf")
     box.yaml("need: sh hello", "run: hello")
     done = box.run()
     assert (done.returncode, done.stdout) == (0, "hello ran\n"), done.stderr
-    assert box.calls() == ["apt-get install -y -q hello"]
-    assert done.stderr.startswith("RUNME: installing hello: env DEBIAN_FRONTEND=noninteractive apt-get install")
+    assert box.calls() == [APT + "hello"]
+    assert done.stderr.startswith("RUNME: installing hello: env DEBIAN_FRONTEND=noninteractive " + APT)
     assert box.run().stderr == "", "the next start installs nothing"
 
 
@@ -221,19 +288,20 @@ def case_apt_without_a_package_list_updates_it_once(box):
     (box.home / "no-list").touch()
     box.yaml("need: hello", "run: hello")
     assert box.run().returncode == 0
-    assert box.calls() == ["apt-get install -y -q hello", "apt-get update -q", "apt-get install -y -q hello"]
+    assert box.calls() == [APT + "hello", "apt-get update -q", APT + "hello"]
 
 
 def case_sudo_asks_only_at_a_terminal(box):
     box.fake("apt-get")
     box.yaml("need: hello", "run: hello")
     (box.home / "apt-get-fails").touch()
-    refused(box.run(ID="1000"), "hello is still missing", "install hello")
+    refused(box.run(ID="1000"), "hello is still missing", "read the message above")
     assert box.calls()[0].startswith("sudo -n env ")
     (box.home / "apt-get-fails").unlink()
     (box.home / "calls").unlink()
-    assert box.terminal(ID="1000", CI="1").returncode == 0
-    assert box.calls()[0].startswith("sudo env ")
+    box.env = lambda real=box.env, **more: real(**{"ID": "1000", "CI": "1", **more})
+    assert box.terminal(stdin=subprocess.DEVNULL).returncode == 0
+    assert box.calls()[0].startswith("sudo env "), "sudo asks at the terminal, also when the input is a file"
 
 
 def case_each_manager_has_its_own_package_names(box):
@@ -251,22 +319,21 @@ def case_each_manager_has_its_own_package_names(box):
 
 
 def case_uv_comes_from_its_own_installer_with_curl_first(box):
-    box.fake("apt-get")
-    curl = ('#!/bin/sh\necho "curl $*" >>"$HOME/calls"\n'
-            'echo \'printf "#!/bin/sh\\necho uv ran\\n" >"$HOME/.local/bin/uv"; chmod +x "$HOME/.local/bin/uv"\'\n')
-    script(box.folder / "curl", curl)
+    # As the real installer does it, the place follows XDG_DATA_HOME when nobody names one.
+    script(box.folder / "uv.sh", 'd=${UV_INSTALL_DIR:-$XDG_DATA_HOME/../bin}\nmkdir -p "$d"\nprintf "#!/bin/sh\\necho uv ran\\n" >"$d/uv"; chmod +x "$d/uv"\n')
+    script(box.folder / "curl", f'#!/bin/sh\necho "curl $*" >>"$HOME/calls"\ncat "{box.folder}/uv.sh"\n')
     script(box.bin / "apt-get", f'#!/bin/sh\necho "apt-get $*" >>"$HOME/calls"\ncp "{box.folder}/curl" "$HOME/.local/bin/curl"\n')
     box.yaml("need: uv", "run: uv")
-    done = box.run()
+    done = box.run(XDG_DATA_HOME=str(box.home / "data/share"))
     assert done.stdout == "uv ran\n", done.stderr
-    assert box.calls() == ["apt-get install -y -q curl", "curl -LsSf https://astral.sh/uv/install.sh"]
+    assert box.calls() == [APT + "curl", "curl -LsSf https://astral.sh/uv/install.sh"]
 
 
-def case_the_projects_own_way_goes_first_and_runs_in_the_tools_folder(box):
-    box.fake("apt-get")
-    box.yaml("need: hello", "get-hello: sh get.sh", "run: hello")
-    script(box.project / "get.sh", 'cp tool "$HOME/.local/bin/hello"\n')
-    assert box.run("x").stdout.endswith("[x]\n") and box.calls() == []
+def case_a_program_with_the_name_of_a_part_of_runme_is_missing_too(box):
+    names = {*re.findall(r"(?m)^_?([a-z]+)\(\)", RUNME.decode()), "die", "look", "get"}
+    for name in names:
+        box.yaml(f"need: {name}", "run: sh $here/tool")
+        refused(box.run(), f"{name} is missing")
 
 
 def case_no_way_to_install_says_so_and_does_not_run_the_tool(box):
@@ -302,8 +369,9 @@ READ = {
     "plain": "runme:\n  run: sh $here/tool a\n",
     "among others": "# a file\nproject:\n  name: x\n  run: no\n\nrunme: # RUNME\n  # a comment\n\n# another\n  run: sh $here/tool a#b c:d\nsteps:\n  run: |\n    no\n",
     "windows line ends": "runme:\r\n  need: sh\r\n  run: sh $here/tool a\r\n",
-    "more spaces": "---\nrunme:  \n  run:    sh $here/tool \"a  b\" 'c' {d} [e], & true\n",
-    "no last line end": "runme:\n  check: off\n  run: sh $here/tool a",
+    "more spaces": "---\nrunme:  \n  run:    sh $here/tool \"a  b\" 'c' {d} [e], =f\n",
+    "a byte order mark": "\ufeffrunme:\n  run: sh $here/tool a\n",
+    "no last line end": "runme:\n  need: sh\n  run: sh $here/tool a",
 }
 BAD = {
     "a quote": ("runme:\n  run: \"sh\"\n", 2, "plain text"),
@@ -335,7 +403,8 @@ BAD = {
     "a section on one line": ("x: 1\nrunme: {run: sh}\n", 2, "cannot read"),
     "a quoted section": ("\"runme\":\n  run: sh\n", 1, "cannot read"),
     "a version": ("runme:\n  need: node>=18\n", 2, "names of programs"),
-    "a check that is not off": ("runme:\n  check: on\n", 2, "check: off"),
+    "a sign that hides text in a terminal": ("runme:\n  run: sh evil\x1b[2K\n", 2, "plain text"),
+    "a lone carriage return": ("runme:\n  run: sh evil\rgood\n", 2, "plain text"),
 }
 
 
@@ -350,7 +419,7 @@ def case_the_section_reads_as_yaml_reads_it(box):
         done = box.run()
         assert done.returncode == 0 and done.stderr == "", (name, done.stderr)
         if yaml:
-            line = yaml.safe_load(text)["runme"]["run"]
+            line = yaml.safe_load(text.encode())["runme"]["run"]
             want = subprocess.run(["sh", "-c", line.replace("$here/tool", '"$T"')], env={**box.env(), "T": str(box.project / "tool")},
                                   cwd=box.folder, text=True, capture_output=True).stdout
             assert done.stdout == want, (name, done.stdout, want)
@@ -365,7 +434,7 @@ def case_other_yaml_is_refused_with_its_line_and_a_remedy(box):
 
 
 def case_no_file_no_section_no_run(box):
-    refused(box.run(), "no se.yaml", "write one")
+    refused(box.run(), "no se.yaml (not .yml)", "write one")
     (box.project / "se.yaml").write_text("project:\n  name: x\n")
     refused(box.run(), "no section runme:", "add the line")
     box.yaml("need: git")
@@ -374,33 +443,111 @@ def case_no_file_no_section_no_run(box):
 
 # --- the look for new versions ---
 
+NEW = "RUNME: this tool has a newer version; to take it, start RUNME.cmd with: --runme update\n"
+
+
 def case_a_new_version_is_told_once_at_the_next_start(box):
     origin = box.published()
     box.source(VERSION)
-    assert box.terminal().shown == "" and box.news() == "", "nothing is new"
+    assert box.terminal().shown == "" and box.news(), "nothing is new"
     box.commit(origin, more="x")
     box.terminal()
     time.sleep(0.2)
     assert box.terminal().shown == "", "one look a day"
     box.tomorrow()
     assert box.terminal().shown == "", "the start does not wait for the look"
-    for _ in range(100):
-        if box.news(wait=False):
-            break
-        time.sleep(0.05)
+    box.news()
     second = box.terminal("w")
-    assert second.shown == f'RUNME: there is a newer version of this tool; to take it: "{box.project}/RUNME.cmd" --runme update\n', second.shown
+    assert second.shown == NEW, second.shown
     assert second.stdout.decode().endswith("[w]\n") and second.returncode == 0
     assert box.terminal().shown == "", "told once"
     assert box.git("rev-parse", "HEAD") != box.git("rev-parse", "HEAD", cwd=origin), "nothing changed by itself"
 
 
-def case_a_new_runme_is_told_too(box):
+def case_a_new_runme_is_told_once_and_as_the_maintainers_work(box):
     box.yaml("run: sh $here/tool")
     box.source(VERSION, VERSION + 1, VERSION + 9)
+    shown = box.told()
+    assert shown == f"RUNME: version {VERSION + 9} of RUNME is out, this is {VERSION}; for the maintainer of this tool: {SOURCE}\n", shown
+    assert box.told() == "", "once for each version"
+    box.git("tag", f"v{VERSION + 10}", cwd=box.folder / "source")
+    assert f"version {VERSION + 10} of RUNME" in box.told()
+
+
+def case_only_a_release_of_runme_counts(box):
+    box.yaml("run: sh $here/tool")
+    box.source(VERSION, VERSION + 1)
+    for tag in ("v99999999999999999999", "v20261222", "v7-rc1", "v2.0", "x/refs/tags/v99", "x/v98"):
+        box.git("tag", tag, cwd=box.folder / "source")
+    box.git("branch", "x/refs/tags/v99", cwd=box.folder / "source")
+    assert f"version {VERSION + 1} of RUNME" in box.told()
+
+
+def case_no_news_about_what_this_clone_has(box):
+    origin = box.published()
+    box.source(VERSION)
+    box.git("branch", "x/refs/heads/main", cwd=origin)
+    assert box.told() == "", "another branch whose name ends the same"
+    box.commit(origin, more="x")
+    box.tomorrow()
     box.terminal()
-    assert f"version {VERSION + 9} of RUNME is out, this is {VERSION}" in box.news()
-    assert "--runme update-runme" in box.terminal().shown
+    box.news()
+    box.git("pull", "-q")
+    assert box.terminal().shown == "", "taken by hand after the look"
+    box.git("commit", "-q", "--amend", "-m", "mine")
+    assert box.told() == "", "changed here after it was taken"
+
+
+def case_the_look_never_stops_the_tool(box):
+    box.published()
+    box.source(VERSION + 1)
+    box.terminal()
+    box.news()
+    (box.bin / "rm").unlink()
+    script(box.bin / "rm", "#!/bin/sh\necho no >&2\nexit 1\n")
+    assert box.terminal("a").returncode == 0, "the news cannot be removed"
+    news = next(f for f in (box.home / ".cache/runme").iterdir() if f.suffix == "")
+    news.unlink()
+    (news / "x").mkdir(parents=True)
+    done = box.terminal("a")
+    assert done.returncode == 0 and done.stdout.endswith(b"[a]\n"), "the news cannot be read"
+
+
+def case_the_look_asks_nobody_and_uses_the_clones_ssh(box):
+    class Login(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="x"')
+            self.end_headers()
+            asked.append(self.headers.get("Authorization"))
+
+        def log_message(self, *_):
+            pass
+    asked = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Login)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    box.published()
+    box.address(f"http://127.0.0.1:{server.server_port}/x")
+    script(box.bin / "window", '#!/bin/sh\necho "$*" >>"$HOME/calls"\necho secret\n')
+    script(box.bin / "myssh", '#!/bin/sh\necho "myssh $1 $2" >>"$HOME/calls"\nexit 1\n')
+    box.git("config", "remote.origin.url", "ssh://host/x")
+    box.git("config", "core.sshCommand", "myssh -mine")
+    box.terminal(GIT_ASKPASS="window", SSH_ASKPASS="window")
+    box.news()
+    server.shutdown()
+    assert asked == [None], asked
+    assert set(box.calls()) == {"myssh -mine -oBatchMode=yes"}, box.calls()
+
+
+def case_a_look_at_a_silent_server_ends(box):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        box.yaml("run: sh $here/tool")
+        box.address(f"http://127.0.0.1:{server.getsockname()[1]}/x")
+        begin = time.time()
+        assert box.terminal().shown == "" and time.time() - begin < 5
+        while not box.news(wait=False):
+            assert time.time() - begin < 40, "the look goes on for good"
+            time.sleep(0.2)
 
 
 def case_no_look_when_it_is_off_in_ci_or_without_a_terminal(box):
@@ -409,8 +556,6 @@ def case_no_look_when_it_is_off_in_ci_or_without_a_terminal(box):
     box.run()
     box.terminal(CI="true")
     box.terminal(RUNME_NO_CHECK="1")
-    box.yaml("check: off", "run: sh $here/tool")
-    box.terminal()
     time.sleep(0.2)
     assert not (box.home / ".cache").exists()
 
@@ -420,7 +565,7 @@ def case_offline_or_slow_the_start_is_as_fast_and_silent(box):
     box.address(str(box.folder / "gone"))
     shutil.move(box.folder / "origin", box.folder / "moved")
     first = box.terminal()
-    assert (first.returncode, first.shown) == (0, "") and box.news() == ""
+    assert (first.returncode, first.shown) == (0, "") and box.news()
     box.tomorrow()
     (box.bin / "git").unlink()
     script(box.bin / "git", "#!/bin/sh\nsleep 3\n")
@@ -445,39 +590,44 @@ def case_update_takes_the_new_version_and_gets_it_ready(box):
 
 def case_an_update_that_fails_leaves_the_old_version_working(box):
     origin = box.published("prepare: cp tool built", "run: sh $here/built")
-    box.commit(origin, yaml="runme:\n  prepare: echo broken >built; false\n  run: sh $here/built\n")
-    refused(box.run("--runme", "update"), "did not get ready", "back at the old one")
+    (origin / "lock").write_text("1\n")
+    box.commit(origin)
+    assert box.run("--runme", "update").returncode == 0
+    old = box.git("rev-parse", "--short", "HEAD")
+    box.commit(origin, lock="2\n", yaml="runme:\n  prepare: echo broken >built; echo 3 >lock; false\n  run: sh $here/built\n")
+    refused(box.run("--runme", "update"), "did not get ready", f"back at {old}")
+    assert box.git("status", "--porcelain", "-uno") == "", "a tracked file that prepare changed is back too"
     assert box.run("old").stdout.endswith("[old]\n")
+    assert box.told() == "", "a version that failed is no news"
     box.commit(origin, yaml="runme:\n  run: |\n")
-    refused(box.run("--runme", "update"), "back at the old one")
+    refused(box.run("--runme", "update"), f"back at {old}")
     (box.project / "tool").write_text(TOOL + "# mine\n")
-    refused(box.run("--runme", "update"), "changes of your own")
+    refused(box.run("--runme", "update"), "changed in this clone: tool")
     box.git("checkout", "-q", "tool")
     shutil.move(origin, box.folder / "moved")
-    refused(box.run("--runme", "update"), "the old one is as it was")
+    refused(box.run("--runme", "update"), "git could not take the new version")
     assert box.run("old").stdout.endswith("[old]\n")
     shutil.rmtree(box.project / ".git")
-    refused(box.run("--runme", "update"), "no git clone")
+    refused(box.run("--runme", "update"), "not the top folder of a git clone")
 
 
-def case_update_runme_takes_the_newest_tag_and_never_a_broken_one(box):
-    box.yaml("run: sh $here/tool")
-    file = box.project / "RUNME.cmd"
-    box.address(str(box.folder / "gone"))
-    refused(box.run("--runme", "update-runme"), "no answer")
-    box.git("config", "--global", "--unset-all", f"url.{box.folder / 'gone'}.insteadOf", cwd=box.folder)
-    box.source(VERSION, VERSION + 1)
-    done = box.run("--runme", "update-runme")
-    assert done.returncode == 0 and f"version {VERSION} is now {VERSION + 1}" in done.stderr, done.stderr
-    assert f"\nversion={VERSION + 1}\n" in file.read_text() and os.access(file, os.X_OK)
-    assert box.run("a").stdout.endswith("[a]\n") and "is the newest" in box.run("--runme", "update-runme").stderr
-    source = box.folder / "source"
-    for v, text in ((VERSION + 2, RUNME.decode()), (VERSION + 3, f"version={VERSION + 3}\nif\n")):
-        box.commit(source, runme=text, v=str(v))
-        box.git("tag", f"v{v}", cwd=source)
-        refused(box.run("--runme", "update-runme"), "did not arrive whole")
-        assert box.run("a").stdout.endswith("[a]\n")
-    assert sorted(p.name for p in box.project.iterdir()) == ["RUNME.cmd", "se.yaml", "tool"], "nothing is left behind"
+def case_an_update_that_is_stopped_goes_back(box):
+    origin = box.published()
+    old = box.git("rev-parse", "HEAD")
+    box.commit(origin, yaml="runme:\n  prepare: touch going; sleep 2; false\n  run: sh $here/tool\n")
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        run = subprocess.Popen([*box.shell.split(), str(box.project / "RUNME.cmd"), "--runme", "update"], env=box.env(), cwd=box.folder,
+                               stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                               preexec_fn=lambda: [signal.signal(n, signal.SIG_DFL) for n in (signal.SIGINT, signal.SIGHUP)])
+        for _ in range(600):
+            if (box.project / "going").exists():
+                break
+            time.sleep(0.05)
+        os.killpg(run.pid, number)
+        said = run.communicate(timeout=60)[1]
+        assert run.returncode != 0 and box.git("rev-parse", "HEAD") == old, (number, said)
+        assert box.run("old").stdout.endswith("[old]\n")
+        (box.project / "going").unlink()
 
 
 # --- the file ---

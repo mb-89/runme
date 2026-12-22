@@ -7,7 +7,7 @@ rem that bash this same file. No labels here: cmd can miss a label in a file wit
 set "bash="
 for %%i in (1 2) do if not defined bash (
   for %%r in ("%ProgramW6432%\Git" "%ProgramFiles%\Git" "%LocalAppData%\Programs\Git") do if exist "%%~r\bin\bash.exe" set "bash=%%~r\bin\bash.exe"
-  if not defined bash for %%g in (git.exe) do if not "%%~$PATH:g"=="" for %%r in ("%%~dp$PATH:g.." "%%~dp$PATH:g..\..") do if exist "%%~fr\bin\bash.exe" set "bash=%%~fr\bin\bash.exe"
+  if not defined bash for /f "delims=" %%g in ('git --exec-path 2^>nul') do if exist "%%~g\..\..\..\bin\bash.exe" set "bash=%%~fg\..\..\..\bin\bash.exe"
   if %%i==1 if not defined bash (
     >&2 echo RUNME: installing Git: winget install --id Git.Git -e --source winget
     >&2 winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements <nul
@@ -28,27 +28,36 @@ set RUNME_LINE=%*
 # section runme: of the se.yaml beside it:
 #   runme:
 #     need: git uv                 programs the tool needs; RUNME installs a missing one
-#     get-NAME: sh tools/get.sh    how to install NAME, where the package manager has no package of that name
-#     prepare: node build.js       runs before each start, in this folder, so it must be quick when nothing changed
-#     run: node $here/tool.js      the tool: one program with its first words; $here is this folder, without quotes
-#     check: off                   no look for a newer version
-# Only run: is required. The lines are shell commands. RUNME reads one line per key, with two spaces before the key and
-# plain text after it, and refuses all other YAML there. Put a longer command in a script.
-# RUNME's own words follow --runme: setup (install and prepare, do not run the tool), update (take the new version of
-# the tool) and update-runme (take the new version of this file, for the tool's maintainer).
-# RUNME looks for new versions at most once a day, in the background, and tells you at the next start. It never does so
-# in CI, without a terminal, or with RUNME_NO_CHECK=1. It changes nothing by itself.
+#     prepare: node build.js       runs before each start, in this folder
+#     run: node $here/tool.js      the tool: one program with its first words
+# Only run: is required. Each key is one line: two spaces, the key, a colon, a space and plain text. RUNME refuses all
+# other YAML there. Put a longer command in a script.
+# Both lines are for sh, with one rule: a variable is one word without quotes, and a * stays a *. $here is this folder.
+# Another start may read the tool while prepare: runs. So prepare: is quick and writes nothing when nothing changed, it
+# puts a new file in its place with mv, and it does not change what git tracks.
+# RUNME's own words follow --runme: setup (install and prepare, do not run the tool) and update (take the new version of
+# the tool). RUNME looks for new versions at most once a day, in the background, and tells you at the next start. It
+# never does so in CI, without a terminal, or with RUNME_NO_CHECK=1. It changes nothing by itself.
+_cr=
+[ -z "$_cr" ] || { echo "RUNME: refused: RUNME.cmd has Windows line ends; remedy: add the line /RUNME.cmd text eol=lf to .gitattributes and take the file again" >&2; exit 2; } #
+{ # sh reads this block to its end before it starts, so the file may change while it runs
 set -eu
-version=1
-source=https://github.com/mb-89/runme
-die() { echo "RUNME: refused: $1; remedy: $2" >&2; exit 2; }
-has() { command -v "$1" >/dev/null 2>&1; }
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-PATH="$PATH:${HOME-}/.local/bin" # uv's own installer puts uv there
-pm=
+_version=1
+_source=https://github.com/mb-89/runme
+_die() { echo "RUNME: refused: $1; remedy: $2" >&2; exit 2; }
+_has() { command -v "$1" >/dev/null 2>&1; }
+_me=$0
+while [ -h "$_me" ]; do
+  _to=$(readlink "$_me")
+  case $_to in /*) ;; *) _to=$(dirname "$_me")/$_to ;; esac
+  _me=$_to
+done
+here=$(CDPATH='' cd -- "$(dirname -- "$_me")" && pwd)
+PATH="$PATH:${HOME-}/.local/bin" # uv goes there
+_pm=
 case $(uname -s) in
   MINGW* | MSYS*)
-    pm=winget here=$(cygpath -m "$here")
+    _pm=winget here=$(cygpath -m "$here")
     # The words of the batch part, split as Windows programs split them.
     [ -z "${RUNME_LINE-}" ] || eval "set -- $(awk 'BEGIN { s = ENVIRON["RUNME_LINE"]; q = "\047"
       for (i = 1; i <= length(s); i++) { c = substr(s, i, 1)
@@ -61,60 +70,57 @@ case $(uname -s) in
       if (on) { gsub(q, q "\"" q "\"" q, a); print q a q } }')"
     unset RUNME_LINE
     export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ;; # or a word such as /x becomes a path
-  *) for p in brew dnf apt-get; do ! has $p || pm=$p; done ;;
+  *) for _p in brew dnf apt-get; do ! _has $_p || _pm=$_p; done ;;
 esac
+export here
 
-news=${XDG_CACHE_HOME:-${HOME-}/.cache}/runme/$(printf %s "$here" | cksum | tr ' ' -) # what the last look found
-ask() { # git, which never asks for a password
-  GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -oBatchMode=yes" git "$@" </dev/null
+_news=${XDG_CACHE_HOME:-${HOME-}/.cache}/runme/$(printf %s "$here" | cksum | tr ' ' -) # what the last look found
+_ask() { # <address> <ref>: that ref there; asks nobody for a password, and gives up on a silent server
+  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' GCM_INTERACTIVE=never GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=10 \
+    GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -oBatchMode=yes -oConnectTimeout=10" \
+    git ls-remote "$1" "$2" </dev/null
 }
-newest() { ask ls-remote "$source" 'refs/tags/v*' | sed -n 's,.*refs/tags/v\([0-9][0-9]*\)$,\1,p' | sort -n | tail -n 1; }
-look() { # what is new: the branch this clone follows, and RUNME itself
-  if [ -e "$here/.git" ] && cd "$here" && branch=$(git symbolic-ref -q --short HEAD) &&
-    remote=$(git config "branch.$branch.remote") && merge=$(git config "branch.$branch.merge"); then
-    new=$(ask ls-remote "$remote" "$merge" | cut -f 1)
-    [ -z "$new" ] || git merge-base --is-ancestor "$new" HEAD ||
-      echo "RUNME: there is a newer version of this tool; to take it: \"$here/RUNME.cmd\" --runme update"
+_look() { # the newest commit of the branch this clone follows, or -, and the newest version of RUNME
+  cd "$here" && _new=
+  if [ -e .git ] && _ref=$(git symbolic-ref -q HEAD) && _remote=$(git config "branch.${_ref#refs/heads/}.remote") &&
+    _ref=$(git config "branch.${_ref#refs/heads/}.merge"); then
+    _new=$(_ask "$_remote" "$_ref" | awk -v ref="$_ref" '$2 == ref { print $1 }')
   fi
-  new=$(newest)
-  [ "${new:-0}" -le $version ] ||
-    echo "RUNME: version $new of RUNME is out, this is $version; to take it: \"$here/RUNME.cmd\" --runme update-runme"
+  echo "${_new:--} $(_ask "$_source" 'refs/tags/v*' | cut -f 2 | sed -n 's|^refs/tags/v\([0-9]\{1,4\}\)$|\1|p' | sort -n | tail -n 1)"
+}
+_tell() { # what is still new now
+  _new=$(cat "$_news") && rm -f "$_news" || return
+  [ "${_new% *}" = - ] || git -C "$here" cat-file -e "${_new% *}" ||
+    echo "RUNME: this tool has a newer version; to take it, start RUNME.cmd with: --runme update"
+  _new=${_new#* }
+  [ "${_new:-0}" -le $_version ] || [ "$_new" = "$(cat "$_news.told")" ] || {
+    echo "$_new" >"$_news.told"
+    echo "RUNME: version $_new of RUNME is out, this is $_version; for the maintainer of this tool: $_source"; }
 }
 
-word=
-[ "${1-}" != --runme ] || word=${2:-none}
-case $word in
-  "" | setup) ;;
-  update)
-    cd "$here"
-    [ -e .git ] || die "this copy is no git clone" "download the new version and replace this folder"
-    [ -z "$(git status --porcelain -uno)" ] || die "this clone has changes of your own" "commit them or put them away (git stash)"
-    old=$(git rev-parse HEAD)
-    git pull -q --ff-only || die "git could not take the new version; the old one is as it was" "read git's message above"
-    sh RUNME.cmd --runme setup || { git reset -q --keep "$old"
-      die "the new version did not get ready; this clone is back at the old one" "read the message above, or try again later"; }
-    rm -f "$news"
-    echo "RUNME: this tool is at $(git log -1 --format='%h, %cs')" >&2
-    exit ;;
-  update-runme)
-    new=$(newest) && [ -n "$new" ] || die "no answer from $source" "try again later"
-    [ "$new" -gt $version ] || { echo "RUNME: version $version is the newest" >&2; exit; }
-    tmp=$here/.runme-new
-    trap 'rm -rf "$tmp"' EXIT
-    rm -rf "$tmp"
-    ask -c advice.detachedHead=false clone -q --depth 1 --branch "v$new" "$source" "$tmp" &&
-      grep -qx "version=$new" "$tmp/RUNME.cmd" && sh -n "$tmp/RUNME.cmd" && chmod +x "$tmp/RUNME.cmd" &&
-      mv -f "$tmp/RUNME.cmd" "$here/RUNME.cmd" ||
-      die "version $new of RUNME did not arrive whole; the old one is as it was" "try again later"
-    rm -f "$news"
-    echo "RUNME: version $version is now $new; read the change (git diff), then commit it" >&2
-    exit ;;
-  *) die "RUNME $version has no word \"$word\"" "use --runme setup, update or update-runme; without --runme every word goes to the tool" ;;
-esac
+_word=
+if [ "${1-}" = --runme ]; then
+  case "$# ${2-}" in "2 setup" | "2 update") _word=$2 ;; *) _die "after --runme comes one word: setup or update" "write one of them; without --runme every word goes to the tool" ;; esac
+fi
+if [ "$_word" = update ]; then
+  cd "$here"
+  [ -e .git ] || _die "this folder is not the top folder of a git clone" "take the new version the way you took this one"
+  _old=$(git rev-parse --short HEAD)
+  _new=$(git diff --name-only HEAD | tr '\n' ' ')
+  [ -z "$_new" ] || _die "these files are changed in this clone: $_new" "commit them, or put them away (git stash)"
+  trap 'git reset -q --hard "$_old"' EXIT
+  trap 'exit 1' HUP INT TERM
+  git pull -q --ff-only || _die "git could not take the new version; this clone is at $_old as before" "read git's message above"
+  sh RUNME.cmd --runme setup || _die "the new version did not get ready; this clone is back at $_old" "read the message above, or try again later"
+  trap - EXIT
+  echo "RUNME: this tool is at $(git log -1 --format='%h, %cs')" >&2
+  exit
+fi
 
-[ -f "$here/se.yaml" ] || die "there is no se.yaml beside RUNME, in $here" "write one with a section runme: and in it a line run: (see the head of RUNME.cmd)"
-section=$(LC_ALL=C awk '
+[ -f "$here/se.yaml" ] || _die "there is no se.yaml (not .yml) beside RUNME, in $here" "write one with a section runme: and in it a line run: (see the head of RUNME.cmd)"
+_section=$(LC_ALL=C awk '
   function no(why, remedy) { bad = "se.yaml, line " NR ": " why "; remedy: " remedy; exit }
+  NR == 1 { sub(/^\357\273\277/, "") }
   { sub(/\r$/, "") }
   /^[ \t]*(#|$)/ { next }
   /^[^ \t]/ { on = 0 }
@@ -125,64 +131,65 @@ section=$(LC_ALL=C awk '
   !on { next }
   !/^  [^ \t:]+: +[^ ]/ { no("this is no line of the form \"  key: text\"", "write two spaces, the key, a colon, a space and the text, all on one line") }
   { key = $1; sub(/:$/, "", key); text = $0; sub(/^[^:]*: +/, "", text); sub(/ +$/, "", text) }
-  key !~ /^(need|prepare|run|check|get-[A-Za-z0-9._+-]+)$/ { no("RUNME does not know the key " key, "use need, get-NAME, prepare, run or check") }
+  key !~ /^(need|prepare|run)$/ { no("RUNME does not know the key " key, "use need, prepare or run") }
   key in seen { no("the key " key " is there twice", "keep one") }
-  text !~ /^[A-Za-z0-9_.\/$]/ || text ~ /\t|: | #|:$/ { no("RUNME reads only plain text: no quotes at the start, no list, no block, no \": \" and no comment after the text", "write it plainly, or put the command in a script and name the script here") }
+  text !~ /^[A-Za-z0-9_.\/$]/ || text ~ /[\001-\037\177]|: | #|:$/ { no("RUNME reads only plain text: no quotes at the start, no list, no block, no \": \", no tab and no comment after the text", "write it plainly, or put the command in a script and name the script here") }
   key == "need" && text ~ /[^A-Za-z0-9._+ -]/ { no("need: takes only names of programs", "write them with a space between, such as need: git node") }
-  key == "check" && text != "off" { no("check: takes only off", "write check: off, or remove the line") }
+  key == "run" && text ~ /[;&|]|^([A-Za-z0-9_]+=|cd |exec )/ { no("run: takes one program with its first words", "put the rest into prepare: or a script; for a variable write env NAME=value and the program") }
   { seen[key]; out = out key "=" text "\n" }
   END {
-    if (!bad && !found) bad = "se.yaml has no section runme:; remedy: add the line runme: and below it a line \"  run: \" with the command of the tool"
+    if (!bad && !found) bad = "se.yaml has no section runme:; remedy: add the line runme: and below it a line \"  run: \" with the command of the tool, and save the file as UTF-8"
     if (!bad && !("run" in seen)) bad = "the section runme: of se.yaml has no line run:; remedy: add a line \"  run: \" with the command of the tool"
     if (bad) { print bad; exit 2 }
-    printf "%s", out }' "$here/se.yaml") || { echo "RUNME: refused: $section" >&2; exit 2; }
-value() { printf '%s\n' "$section" | sed -n "s/^$1=//p"; }
+    printf "%s", out }' "$here/se.yaml") || { echo "RUNME: refused: $_section" >&2; exit 2; }
+_value() { printf '%s\n' "$_section" | sed -n "s/^$1=//p"; }
 
-recipe() { # <program>: the command that installs it here, or nothing
-  p=$1
-  case $pm:$1 in
-    winget:git) p=Git.Git ;; winget:go) p=GoLang.Go ;; winget:uv) p=astral-sh.uv ;;
-    winget:node | winget:npm) p=OpenJS.NodeJS.LTS ;;
-    apt-get:go) p=golang-go ;; dnf:go) p=golang ;; apt-get:node | dnf:node) p=nodejs ;; brew:npm) p=node ;;
-    brew:uv) ;; *:uv) echo "curl -LsSf https://astral.sh/uv/install.sh | sh"; return ;;
+_recipe() { # <program>: the command that installs it here, or nothing
+  _p=$1
+  case $_pm:$1 in
+    winget:git) _p=Git.Git ;; winget:go) _p=GoLang.Go ;; winget:uv) _p=astral-sh.uv ;;
+    winget:node | winget:npm) _p=OpenJS.NodeJS.LTS ;;
+    apt-get:go) _p=golang-go ;; dnf:go) _p=golang ;; apt-get:node | dnf:node) _p=nodejs ;; brew:npm) _p=node ;;
+    brew:uv) ;; *:uv) echo 'curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$HOME/.local/bin" sh'; return ;;
     winget:*) return ;;
   esac
-  sudo=
-  [ "$(id -u)" = 0 ] || if [ -t 0 ]; then sudo="sudo "; else sudo="sudo -n "; fi
-  case $pm in
-    winget) echo "winget install --id $p -e --source winget --accept-package-agreements --accept-source-agreements" ;;
-    brew) echo "brew install $p" ;;
-    dnf) echo "${sudo}dnf install -y -q $p" ;;
-    apt-get) p="${sudo}env DEBIAN_FRONTEND=noninteractive apt-get install -y -q $p" # a fresh machine has no package list
-      echo "$p || { ${sudo}apt-get update -q && $p; }" ;;
+  _sudo=
+  [ "$(id -u)" = 0 ] || if [ -t 2 ]; then _sudo="sudo "; else _sudo="sudo -n "; fi
+  case $_pm in
+    winget) echo "winget install --id $_p -e --source winget --accept-package-agreements --accept-source-agreements" ;;
+    brew) echo "brew install $_p" ;;
+    dnf) echo "${_sudo}dnf install -y -q $_p" ;;
+    apt-get) # a fresh machine has no package list; another start may hold the lock
+      _p="${_sudo}env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q $_p"
+      echo "$_p || { ${_sudo}apt-get update -q; $_p; }" ;;
   esac
 }
-get() { # <program>: installs it
-  how=$(value "get-$1")
-  how=${how:-$(recipe "$1")}
-  [ -n "$how" ] || die "$1 is missing and RUNME knows no way to install it here" "install $1, then run RUNME again"
-  case $how in curl*) has curl || (get curl) || exit ;; esac
-  echo "RUNME: installing $1: $how" >&2
-  (cd "$here" && sh -c "$how") </dev/null >&2 || :
-  [ "$pm" != winget ] || # an installer changes the PATH of the next terminal only
+_get() { # <program>: installs it
+  _how=$(_recipe "$1")
+  [ -n "$_how" ] || _die "$1 is missing and RUNME knows no way to install it here" "install $1, then run RUNME again"
+  case $_how in curl*) _has curl || (_get curl) || exit ;; esac
+  echo "RUNME: installing $1: $_how" >&2
+  sh -c "$_how" </dev/null >&2 || :
+  [ "$_pm" != winget ] || # an installer changes the PATH of the next terminal only
     PATH="$PATH:$(cygpath -p "$(powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')" </dev/null | tr -d '\r')")"
-  has "$1" || die "$1 is still missing" "install $1, then run RUNME again"
+  _has "$1" || _die "$1 is still missing" "read the message above; run RUNME again, or install $1 yourself"
 }
-for p in $(value need); do has "$p" || get "$p"; done
-prepare=$(value prepare)
-[ -z "$prepare" ] || (cd "$here" && sh -c "$prepare") </dev/null >&2 ||
-  die "the prepare line of se.yaml failed: $prepare" "read the message above"
-[ -z "$word" ] || exit 0
+for _p in $(_value need); do _has "$_p" || _get "$_p"; done
+_prepare=$(_value prepare)
+[ -z "$_prepare" ] || (cd "$here" && sh -fc "IFS=; $_prepare") </dev/null >&2 ||
+  _die "the prepare line of se.yaml failed: $_prepare" "read the message above"
+[ -z "$_word" ] || exit 0
 
-if [ -t 2 ] && [ -z "${CI-}${RUNME_NO_CHECK-}$(value check)" ] && has git; then
-  today=$(date +%Y-%m-%d)
-  if [ -s "$news" ]; then cat "$news" >&2; rm -f "$news"; fi
-  if [ "$(cat "$news.day" 2>/dev/null)" != "$today" ] && (mkdir -p "${news%/*}" && echo "$today" >"$news.day") 2>/dev/null; then
+if [ -t 2 ] && [ -z "${CI-}${RUNME_NO_CHECK-}" ] && _has git; then
+  [ ! -e "$_news" ] || (_tell 2>/dev/null) >&2 || :
+  _today=$(date +%Y-%m-%d)
+  if [ "$(cat "$_news.day" 2>/dev/null)" != "$_today" ] && (mkdir -p "${_news%/*}" && echo "$_today" >"$_news.day") 2>/dev/null; then
     # Of nobody and deaf to HUP: the tool does not get it as a child, and it lives on when the terminal closes.
-    (trap '' HUP; (look >"$news.new" && mv -f "$news.new" "$news") </dev/null >/dev/null 2>&1 &)
+    (trap '' HUP; (_look >"$_news.new" && mv -f "$_news.new" "$_news") </dev/null >/dev/null 2>&1 &)
   fi
 fi
-run=$(value run)
-set -f # with IFS empty, $here stays one word without quotes
+_run=$(_value run)
+set -f +u
 IFS=
-eval "exec $run \"\$@\""
+eval "exec $_run \"\$@\""
+}
