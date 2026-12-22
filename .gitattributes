@@ -1,0 +1,2 @@
+# sh breaks on a CR, on Windows too.
+/RUNME.cmd text eol=lf

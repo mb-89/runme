@@ -1,0 +1,54 @@
+# The tests on the three systems, then a real install on a bare one. The cmd part of RUNME.cmd runs only here.
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q busybox gawk original-awk
+      - run: python -m pip install -q pyyaml
+      - run: python test/run.py
+  # No fakes: the real package manager of a machine that has only that, and the real installer of uv.
+  bare:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "debian:12", "fedora:latest"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: RUNME brings git, node, npm, go and uv
+        run: |
+          mkdir try && cp RUNME.cmd try/
+          printf 'runme:\n  need: git node npm go uv\n  run: node -p "process.argv.slice(1)"\n' >try/se.yaml
+          docker run --rm -v "$PWD/try:/try" ${{ matrix.image }} sh /try/RUNME.cmd 'a b' | tee out
+          grep -q "'a b'" out
+  bare-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: RUNME brings uv through winget, started from cmd
+        shell: cmd
+        run: |
+          mkdir try
+          copy RUNME.cmd try
+          (echo runme:& echo   need: uv& echo   run: uv --version)>try\se.yaml
+          try\RUNME.cmd

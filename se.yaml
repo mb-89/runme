@@ -1,0 +1,4 @@
+# RUNME's own section: ./RUNME.cmd runs the tests.
+runme:
+  need: git python3
+  run: python3 $here/test/run.py
