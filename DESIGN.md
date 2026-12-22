@@ -25,9 +25,20 @@ and it looks only in its own folder. A link to `RUNME.cmd` starts the tool the l
 **`prepare` runs at each start.** You always run what is on the disk, and RUNME keeps no record of what it did. Go, uv
 and node need about a second or less when nothing changed. Its input is empty and its output goes to stderr.
 
+**What the tool inherits on Windows.** RUNME sets `MSYS_NO_PATHCONV` and `MSYS2_ARG_CONV_EXCL`, so that Git's bash does
+not change the word `/x` into a path. A tool that starts a shell for the person removes both first. Git's bash sets `HOME`
+from `HOMEDRIVE` and `HOMEPATH`. A tool that looks for the person's folder reads `USERPROFILE`.
+
 **No lock.** A lock around `prepare` does not help: the first start already reads the tool when the second one writes it.
 So the rule is for `prepare`: write nothing when nothing changed, and put a new file in its place with `mv`. `go build`
 writes nothing when nothing changed. Such a tool also starts from a folder you cannot write.
+
+**`RUNME_WORD` for `prepare`.** Some tools keep a part of themselves in another place, and `update` does not renew that
+part. RUNME cannot know this. So `prepare` finds `RUNME_WORD=setup` after `--runme setup` and `--runme update`, and can
+say what the person must do next. At a start of the tool it is empty.
+
+**The output of an install.** RUNME prints one line for each program it installs. What the package manager says shows only
+when the program is still missing after it.
 
 **The words.** All words go to the tool. Only when the first word is `--runme` the next one is RUNME's: `setup` or
 `update`. So SE keeps `RUNME setup install`. On Windows the words travel in a variable, and RUNME splits them by Windows'

@@ -227,6 +227,15 @@ def case_runmes_own_words(box):
     assert "[setup]" in box.run("setup").stdout, "setup alone is the tool's word"
 
 
+def case_prepare_knows_when_the_person_sets_up_or_updates(box):
+    origin = box.published("prepare: echo word=$RUNME_WORD", "run: env")
+    done = box.run(RUNME_WORD="setup")
+    assert done.stderr == "word=\n", ("a start, also one inside the prepare of another tool", done.stderr)
+    assert box.run("--runme", "setup").stderr == "word=setup\n"
+    box.commit(origin, more="x")
+    assert box.run("--runme", "update").stderr.startswith("word=setup\nRUNME: this tool is at ")
+
+
 def case_the_tool_gets_the_persons_variables(box):
     names = sorted({*re.findall(r"\b([a-z]+)=", RUNME.decode()), *"version source p new old run word news how pm IFS".split()} - {"here", "bash"})
     script(box.project / "tool", "#!/bin/sh\nenv\n")
@@ -291,7 +300,8 @@ def case_apt_as_root_without_sudo_then_the_tool(box):
     done = box.run()
     assert (done.returncode, done.stdout) == (0, "hello ran\n"), done.stderr
     assert box.calls() == [APT + "hello"]
-    assert done.stderr.startswith("RUNME: installing hello: env DEBIAN_FRONTEND=noninteractive " + APT)
+    assert done.stderr == f"RUNME: installing hello: env DEBIAN_FRONTEND=noninteractive {APT}hello || {{ apt-get update -q; env DEBIAN_FRONTEND=noninteractive {APT}hello; }}\n", \
+        "one line for each program: what the manager says shows only when the program is still missing"
     assert box.run().stderr == "", "the next start installs nothing"
 
 
@@ -299,8 +309,18 @@ def case_apt_without_a_package_list_updates_it_once(box):
     box.fake("apt-get")
     (box.home / "no-list").touch()
     box.yaml("need: hello", "run: hello")
-    assert box.run().returncode == 0
+    done = box.run()
+    assert done.returncode == 0 and "Unable to locate" not in done.stderr, done.stderr
     assert box.calls() == [APT + "hello", "apt-get update -q", APT + "hello"]
+
+
+def case_a_failed_install_shows_what_the_manager_said(box):
+    script(box.bin / "apt-get", '#!/bin/sh\necho "out $*"\nprintf "%s\\n" "E: no space \\new left" >&2\nexit 100\n')
+    box.yaml("need: hello", "run: hello")
+    done = box.run()
+    refused(done, "hello is still missing", "read the message above")
+    lines = done.stderr.splitlines()
+    assert lines[1:-1] == [f"out {APT[8:]}hello", r"E: no space \new left", "out update -q", r"E: no space \new left", f"out {APT[8:]}hello", r"E: no space \new left"], lines
 
 
 def case_sudo_asks_only_at_a_terminal(box):
@@ -727,9 +747,11 @@ def windows_a_missing_git_comes_from_winget(box):
     start = f'cmd /d /s /c ""{box.project}\\RUNME.cmd" a"'
     done = subprocess.run(start, cwd=box.folder, env=env, capture_output=True, text=True)
     refused(done, "Git for Windows is missing", "install Git")
+    assert "winget" in done.stderr.splitlines()[1], ("what cmd or winget said", done.stderr)
     env["PATH"] += f";{box.bin}"
     done = subprocess.run(start, cwd=box.folder, env=env, capture_output=True, text=True)
     assert done.returncode == 7 and '["a"]' in done.stdout and "installing Git" in done.stderr, (done.stdout, done.stderr)
+    assert done.stderr.count("\n") == 1, ("what winget says when it brought Git", done.stderr)
 
 
 def windows_an_update_may_replace_the_running_file(box):

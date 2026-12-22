@@ -10,10 +10,11 @@ for %%i in (1 2) do if not defined bash (
   if not defined bash for /f "delims=" %%g in ('git --exec-path 2^>nul') do if exist "%%~g\..\..\..\bin\bash.exe" set "bash=%%~fg\..\..\..\bin\bash.exe"
   if %%i==1 if not defined bash (
     >&2 echo RUNME: installing Git: winget install --id Git.Git -e --source winget
-    >&2 winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements <nul
+    >"%TEMP%\RUNME.log" 2>&1 winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements <nul
   )
 )
 if not defined bash (
+  >&2 type "%TEMP%\RUNME.log"
   >&2 echo RUNME: refused: Git for Windows is missing and winget did not bring it; remedy: install Git, then run RUNME again
   exit /b 2
 )
@@ -36,7 +37,8 @@ setlocal EnableDelayedExpansion
 # other YAML there. Put a longer command in a script.
 # Both lines are for sh, with one rule: a variable is one word without quotes, and a * stays a *. $here is this folder.
 # Another start may read the tool while prepare: runs. So prepare: is quick and writes nothing when nothing changed, it
-# puts a new file in its place with mv, and it does not change what git tracks.
+# puts a new file in its place with mv, and it does not change what git tracks. After --runme setup and update it finds
+# RUNME_WORD=setup, else RUNME_WORD is empty: so it can say what the person must do next with a new version.
 # RUNME's own words follow --runme: setup (install and prepare, do not run the tool) and update (take the new version of
 # the tool). RUNME looks for new versions at most once a day, in the background, and tells you at the next start. It
 # never does so in CI, without a terminal, or with RUNME_NO_CHECK=1. It changes nothing by itself.
@@ -171,14 +173,14 @@ _get() { # <program>: installs it
   [ -n "$_how" ] || _die "$1 is missing and RUNME knows no way to install it here" "install $1, then run RUNME again"
   case $_how in curl*) _has curl || (_get curl) || exit ;; esac
   echo "RUNME: installing $1: $_how" >&2
-  sh -c "$_how" </dev/null >&2 || :
+  _said=$(sh -c "$_how" </dev/null 2>&1) || :
   [ "$_pm" != winget ] || # an installer changes the PATH of the next terminal only
     PATH="$PATH:$(cygpath -p "$(powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')" </dev/null | tr -d '\r')")"
-  _has "$1" || _die "$1 is still missing" "read the message above; run RUNME again, or install $1 yourself"
+  _has "$1" || { printf '%s\n' "$_said" >&2; _die "$1 is still missing" "read the message above; run RUNME again, or install $1 yourself"; }
 }
 for _p in $(_value need); do _has "$_p" || _get "$_p"; done
 _prepare=$(_value prepare)
-[ -z "$_prepare" ] || (cd "$here" && sh -fc "IFS=; $_prepare") </dev/null >&2 ||
+[ -z "$_prepare" ] || (cd "$here" && RUNME_WORD=$_word sh -fc "IFS=; $_prepare") </dev/null >&2 ||
   _die "the prepare line of se.yaml failed: $_prepare" "read the message above"
 [ -z "$_word" ] || exit 0
 
