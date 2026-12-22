@@ -381,6 +381,8 @@ def case_winget_then_the_path_of_the_registry(box):
     done = box.run(UNAME="MINGW64_NT-10.0", RUNME_LINE='"a b" *')
     assert done.stdout.splitlines()[1:] == [f"[{box.project}]", "[a b]", "[*]"], done.stderr
     assert box.calls() == ["winget install --id GoLang.Go -e --source winget --accept-package-agreements --accept-source-agreements"]
+    done = box.run(UNAME="MINGW64_NT-10.0")
+    assert (done.returncode, done.stderr, len(box.calls())) == (0, "", 1), ("the same terminal again", done.stderr)
     box.yaml("need: hello", "run: hello")
     refused(box.run(UNAME="MSYS_NT-10.0"), "hello is missing")
 

@@ -45,10 +45,14 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: RUNME brings uv through winget, started from cmd
+      - name: RUNME brings uv through winget, started from cmd, and finds it again in the same terminal
         shell: cmd
         run: |
           mkdir try
           copy RUNME.cmd try
           (echo runme:& echo   need: uv& echo   run: uv --version)>try\se.yaml
-          try\RUNME.cmd
+          call try\RUNME.cmd || exit /b 1
+          call try\RUNME.cmd 2>again || exit /b 1
+          type again
+          findstr installing again && exit /b 1
+          exit /b 0
