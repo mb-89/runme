@@ -44,18 +44,20 @@ have a command of these two names. On Windows the words travel in a variable, an
 rules: Git's bash would expand `*` and drop a `'`.
 
 **The look for new versions.** Once a day, in the background, and the next start tells you. The tool's source is the branch
-this clone follows: a commit there that this clone does not know is news. This needs no tags, no GitHub API and no login.
+this clone follows: a commit there that is not in what this clone has checked out is news. This needs no tags, no GitHub API and no login.
 RUNME's own source is its repository, at the highest tag `v<number>` of at most four digits. The address is in the file,
 not in the section, so a project cannot point it elsewhere. A new RUNME is told once for each version, without a command:
 only the tool's maintainer can take it, and a user gets it with the tool. The look never asks for a password, gives up
 after 10 seconds of silence, and never stops the tool. git sends no data about you; the server sees your address.
 
 **The dry run.** `update --dry-run` looks now and prints a line when `update` has something to take, else nothing. A program
-can ask it: SE does, and shows a star. No network is no line, and git's words on stderr. The line does not come where somebody
+can ask it: SE does, and shows a star. It names the commit that it was installed from: the clone can be newer than the
+installed program, when somebody pulled by hand. No network is no line, and git's words on stderr. The line does not come where somebody
 works: with changed files, or a commit of your own on the branch. A new RUNME is not in it, for `update` does not take that.
 
 **The update.** `update` needs a clone without changes. It pulls fast-forward only, then the new RUNME prepares the new
-version. When that fails, or you stop it, the clone goes back.
+version. When that fails, or you stop it, the clone goes back, and the version
+stays news: the next try can work.
 
 **A new RUNME** is one file to copy, so RUNME has no word for it.
 

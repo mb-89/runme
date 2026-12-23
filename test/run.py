@@ -222,7 +222,7 @@ def case_runmes_own_words(box):
     box.yaml("prepare: touch made", "run: sh $here/tool")
     done = box.run("install")
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "") and (box.project / "made").exists()
-    for words in (["install", "x"], ["update", "x"], ["update", "--dry-run", "x"]):
+    for words in (["install", "x"], ["update", "x"], ["update", "--dry-run", "x", "y"]):
         refused(box.run(*words), "the words are install, update and update --dry-run")
     for words in (["setup"], ["x", "install"], ["--runme", "update"], ["--dry-run"], ["install x"]):
         assert box.run(*words).stdout.splitlines()[1:] == [f"[{w}]" for w in words], "every other word is the tool's"
@@ -478,8 +478,8 @@ def case_no_file_no_section_no_run(box):
 
 # --- the look for new versions ---
 
-def newer(box, origin):
-    here, there = (box.git("rev-parse", "HEAD", cwd=f)[:7] for f in (box.project, origin))
+def newer(box, origin, has=None):
+    here, there = (has or box.git("rev-parse", "HEAD"))[:7], box.git("rev-parse", "HEAD", cwd=origin)[:7]
     return f"RUNME: this tool has a newer version ({here} here, {there} there); to take it: RUNME.cmd update\n"
 
 
@@ -619,13 +619,15 @@ def case_offline_or_slow_the_start_is_as_fast_and_silent(box):
 def case_a_dry_run_says_what_update_would_take(box):
     origin = box.published("prepare: touch prepared", "run: sh $here/tool")
     box.source(VERSION + 1)
-    def dry():
-        done = box.run("update", "--dry-run", cwd=box.home)
+    def dry(*installed):
+        done = box.run("update", "--dry-run", *installed, cwd=box.home)
         assert done.returncode == 0 and not (box.project / "prepared").exists() and not (box.home / ".cache").exists()
         return done.stdout, done.stderr
     assert dry() == ("", ""), "a new RUNME is not what update takes"
     box.commit(origin, more="x")
     assert dry() == dry() == (newer(box, origin), "")
+    box.git("fetch", "-q")
+    assert dry() == (newer(box, origin), ""), "an editor fetched it, and nobody took it"
     (box.project / "tool").write_text(TOOL + "# mine\n")
     assert dry() == ("", ""), "somebody works here"
     box.commit(box.project)
@@ -635,6 +637,10 @@ def case_a_dry_run_says_what_update_would_take(box):
     assert box.run("update").returncode == 0
     (box.project / "prepared").unlink()
     assert dry() == ("", ""), "taken"
+    was, now = (box.git("rev-parse", c) for c in ("HEAD~", "HEAD"))
+    assert dry(now) == ("", ""), "the installed tool is of this commit"
+    assert dry(was) == (newer(box, origin, was), ""), "somebody pulled by hand, and the installed tool is older"
+    assert dry("0" * 40)[0], "an installed tool of a commit that this clone does not know"
     shutil.move(origin, box.folder / "moved")
     out, err = dry()
     assert out == "" and err.startswith("fatal: "), "git says why there is no answer"
@@ -663,7 +669,7 @@ def case_an_update_that_fails_leaves_the_old_version_working(box):
     refused(box.run("update"), "did not get ready", f"back at {old}")
     assert box.git("status", "--porcelain", "-uno") == "", "a tracked file that prepare changed is back too"
     assert box.run("old").stdout.endswith("[old]\n")
-    assert box.told() == "", "a version that failed is no news"
+    assert box.told() == newer(box, origin), "a version that failed is still to take: the next try can work"
     box.commit(origin, yaml="runme:\n  run: |\n")
     refused(box.run("update"), f"back at {old}")
     (box.project / "tool").write_text(TOOL + "# mine\n")

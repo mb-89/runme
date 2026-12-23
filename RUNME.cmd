@@ -40,8 +40,8 @@ setlocal EnableDelayedExpansion
 # puts a new file in its place with mv, and it does not change what git tracks. In an install and an update it finds
 # RUNME_WORD=install, else RUNME_WORD is empty: there it can put parts of the tool in other places.
 # Two first words are RUNME's own: install (install and prepare, do not run the tool) and update (take the new version of
-# the tool and install it; with --dry-run it only says what it would take). RUNME also looks for one once a day, in the
-# background, and only tells you at the next start: never in CI, without a terminal, or with RUNME_NO_CHECK=1.
+# the tool and install it; --dry-run only says what it would take, also when the installed tool is of the commit after it).
+# Once a day RUNME looks too, in the background, and the next start tells you: never in CI, without a terminal, or with RUNME_NO_CHECK=1.
 _cr=
 [ -z "$_cr" ] || { echo "RUNME: refused: RUNME.cmd has Windows line ends; remedy: add the line /RUNME.cmd text eol=lf to .gitattributes and take the file again" >&2; exit 2; } #
 { # sh reads this block to its end before it starts, so the file may change while it runs
@@ -89,9 +89,9 @@ _newest() { # the newest commit of the branch this clone follows, or -
   [ $# != 2 ] || _new=$(_ask "$1" "$2" | awk -v ref="$2" '$2 == ref { print $1 }')
   echo "${_new:--}"
 }
-_offer() ( # <commit>: says that update can take it; not when this clone knows it, or somebody works here
-  [ "$1" != - ] && cd "$here" && ! git cat-file -e "$1" && git diff --quiet HEAD && [ -z "$(git rev-list -n 1 '@{u}..')" ] || exit 0
-  echo "RUNME: this tool has a newer version ($(git rev-parse --short=7 HEAD) here, $(printf %.7s "$1") there); to take it: RUNME.cmd update"
+_offer() ( # <commit> [<commit>]: says that update can take the first; not when the second, or HEAD, has it, or somebody works here
+  [ "$1" != - ] && cd "$here" && set -- "$1" "${2:-$(git rev-parse HEAD)}" && ! git merge-base --is-ancestor "$1" "$2" && git diff --quiet HEAD && [ -z "$(git rev-list -n 1 '@{u}..')" ] || exit 0
+  echo "RUNME: this tool has a newer version ($(printf %.7s "$2") here, $(printf %.7s "$1") there); to take it: RUNME.cmd update"
 ) 2>/dev/null
 _tell() { # what is still new now
   _new=$(cat "$_news") && rm -f "$_news" || return
@@ -103,7 +103,7 @@ _tell() { # what is still new now
 
 case "${1-}:$#:${2-}" in
   install:1: | update:1:) _word=$1 ;;
-  update:2:--dry-run) _offer "$(_newest)"; exit ;;
+  update:2:--dry-run | update:3:--dry-run) _offer "$(_newest)" "${3-}"; exit ;;
   install:* | update:*) _die "the words are install, update and update --dry-run" "write one of them; every other first word goes to the tool" ;;
 esac
 if [ "$_word" = update ]; then
