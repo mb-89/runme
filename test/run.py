@@ -234,7 +234,7 @@ def case_prepare_knows_when_the_person_installs_or_updates(box):
     assert done.stderr == "word=\n", ("a start, also one inside the prepare of another tool", done.stderr)
     assert box.run("install").stderr == "word=install\n"
     box.commit(origin, more="x")
-    assert box.run("update").stderr.startswith("word=install\nRUNME: this tool is at ")
+    assert box.run("update").stderr.startswith("word=install\nRUNME: this tool is now of ")
 
 
 def case_the_tool_gets_the_persons_variables(box):
@@ -479,8 +479,11 @@ def case_no_file_no_section_no_run(box):
 # --- the look for new versions ---
 
 def newer(box, origin, has=None):
-    here, there = (has or box.git("rev-parse", "HEAD"))[:7], box.git("rev-parse", "HEAD", cwd=origin)[:7]
-    return f"RUNME: this tool has a newer version ({here} here, {there} there); to take it: RUNME.cmd update\n"
+    """The word on the newest commit of origin, for a tool of the commit has. Only a clone that fetched it has its day."""
+    day = lambda c, cwd=None: box.git("show", "-s", "--format=%cs", c, cwd=cwd)
+    known = subprocess.run(["git", "cat-file", "-e", box.git("rev-parse", "HEAD", cwd=origin)], cwd=box.project, capture_output=True)
+    there = "" if known.returncode else f", of {day('HEAD', origin)}"
+    return f"RUNME: this tool has a newer version{there}; this one is of {day(has or 'HEAD')}; to take it: RUNME.cmd update\n"
 
 
 def case_a_new_version_is_told_once_at_the_next_start(box):
@@ -640,7 +643,7 @@ def case_a_dry_run_says_what_update_would_take(box):
     was, now = (box.git("rev-parse", c) for c in ("HEAD~", "HEAD"))
     assert dry(now) == ("", ""), "the installed tool is of this commit"
     assert dry(was) == (newer(box, origin, was), ""), "somebody pulled by hand, and the installed tool is older"
-    assert dry("0" * 40)[0], "an installed tool of a commit that this clone does not know"
+    assert dry("0" * 40)[0].count("this one is of") == 0, "an installed tool of a commit that this clone does not know"
     shutil.move(origin, box.folder / "moved")
     out, err = dry()
     assert out == "" and err.startswith("fatal: "), "git says why there is no answer"
@@ -654,7 +657,7 @@ def case_update_takes_the_new_version_and_gets_it_ready(box):
     origin = box.published()
     box.commit(origin, yaml="runme:\n  prepare: echo new >made\n  run: cat $here/made\n")
     done = box.run("update")
-    assert done.returncode == 0 and "this tool is at" in done.stderr, done.stderr
+    assert done.returncode == 0 and "this tool is now of" in done.stderr, done.stderr
     assert box.run().stdout == "new\n"
     assert box.run("update").returncode == 0, "a second update has nothing to do"
 
@@ -666,12 +669,13 @@ def case_an_update_that_fails_leaves_the_old_version_working(box):
     assert box.run("update").returncode == 0
     old = box.git("rev-parse", "--short", "HEAD")
     box.commit(origin, lock="2\n", yaml="runme:\n  prepare: echo broken >built; echo 3 >lock; false\n  run: sh $here/built\n")
-    refused(box.run("update"), "did not get ready", f"back at {old}")
+    refused(box.run("update"), "did not get ready; this clone is as it was")
+    assert box.git("rev-parse", "--short", "HEAD") == old
     assert box.git("status", "--porcelain", "-uno") == "", "a tracked file that prepare changed is back too"
     assert box.run("old").stdout.endswith("[old]\n")
     assert box.told() == newer(box, origin), "a version that failed is still to take: the next try can work"
     box.commit(origin, yaml="runme:\n  run: |\n")
-    refused(box.run("update"), f"back at {old}")
+    refused(box.run("update"), "this clone is as it was")
     (box.project / "tool").write_text(TOOL + "# mine\n")
     refused(box.run("update"), "changed in this clone: tool")
     box.git("checkout", "-q", "tool")
@@ -807,7 +811,7 @@ def windows_an_update_may_replace_the_running_file(box):
         if not box.project.exists():
             subprocess.run(["git", "clone", "-q", str(origin), str(box.project)], check=True)
     done = subprocess.run(f'cmd /d /s /c ""{box.project}\\RUNME.cmd" update"', cwd=box.folder, env=env, capture_output=True, text=True)
-    assert done.returncode == 0 and "this tool is at" in done.stderr and "recognized" not in done.stderr, (done.returncode, done.stderr)
+    assert done.returncode == 0 and "this tool is now of" in done.stderr and "recognized" not in done.stderr, (done.returncode, done.stderr)
     assert b"rem longer" in (box.project / "RUNME.cmd").read_bytes()
 
 

@@ -89,9 +89,11 @@ _newest() { # the newest commit of the branch this clone follows, or -
   [ $# != 2 ] || _new=$(_ask "$1" "$2" | awk -v ref="$2" '$2 == ref { print $1 }')
   echo "${_new:--}"
 }
+_day() { TZ=UTC git show -s --date=format-local:%Y-%m-%d --format=%cd "$1"; } # of a commit
 _offer() ( # <commit> [<commit>]: says that update can take the first; not when the second, or HEAD, has it, or somebody works here
   [ "$1" != - ] && cd "$here" && set -- "$1" "${2:-$(git rev-parse HEAD)}" && ! git merge-base --is-ancestor "$1" "$2" && git diff --quiet HEAD && [ -z "$(git rev-list -n 1 '@{u}..')" ] || exit 0
-  echo "RUNME: this tool has a newer version ($(printf %.7s "$2") here, $(printf %.7s "$1") there); to take it: RUNME.cmd update"
+  _new=$(_day "$1") || :; _old=$(_day "$2") || : # without a fetch this clone has no day of the first
+  echo "RUNME: this tool has a newer version${_new:+, of $_new}${_old:+; this one is of $_old}; to take it: RUNME.cmd update"
 ) 2>/dev/null
 _tell() { # what is still new now
   _new=$(cat "$_news") && rm -f "$_news" || return
@@ -107,17 +109,15 @@ case "${1-}:$#:${2-}" in
   install:* | update:*) _die "the words are install, update and update --dry-run" "write one of them; every other first word goes to the tool" ;;
 esac
 if [ "$_word" = update ]; then
-  cd "$here"
-  [ -e .git ] || _die "this folder is not the top folder of a git clone" "take the new version the way you took this one"
-  _old=$(git rev-parse --short HEAD)
-  _new=$(git diff --name-only HEAD | tr '\n' ' ')
+  cd "$here" && [ -e .git ] || _die "this folder is not the top folder of a git clone" "take the new version the way you took this one"
+  _old=$(git rev-parse --short HEAD) _new=$(git diff --name-only HEAD | tr '\n' ' ')
   [ -z "$_new" ] || _die "these files are changed in this clone: $_new" "commit them, or put them away (git stash)"
   trap 'git reset -q --hard "$_old"' EXIT
   trap 'exit 1' HUP INT TERM
-  git pull -q --ff-only || _die "git could not take the new version; this clone is at $_old as before" "read git's message above"
-  sh RUNME.cmd install || _die "the new version did not get ready; this clone is back at $_old" "read the message above, or try again later"
+  git pull -q --ff-only || _die "git could not take the new version; this clone is as it was" "read git's message above"
+  sh RUNME.cmd install || _die "the new version did not get ready; this clone is as it was" "read the message above, or try again later"
   trap - EXIT
-  echo "RUNME: this tool is at $(git log -1 --format='%h, %cs')" >&2
+  echo "RUNME: this tool is now of $(_day HEAD)" >&2
   exit
 fi
 
