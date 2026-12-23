@@ -48,6 +48,7 @@ _cr=
 set -eu
 _version=2
 _source=https://github.com/mb-89/runme
+_stands="this copy stands at a tag or a commit, not on a branch"
 _die() { echo "RUNME: refused: $1; remedy: $2" >&2; exit 2; }
 _has() { command -v "$1" >/dev/null 2>&1; }
 _me=$0
@@ -79,21 +80,22 @@ esac
 export here
 
 _news=${XDG_CACHE_HOME:-${HOME-}/.cache}/runme/$(printf %s "$here" | cksum | tr ' ' -) # what the last look found
-_ask() { # <address> <ref>: that ref there; asks nobody for a password, and gives up on a silent server
+_ask() { # <address> <ref> [<option>]: that ref there; asks nobody for a password, and gives up on a silent server
   GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' GCM_INTERACTIVE=never GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=10 \
     GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -oBatchMode=yes -oConnectTimeout=10" \
-    git ls-remote "$1" "$2" </dev/null
+    git ls-remote ${3-} "$1" "$2" </dev/null
 }
-_newest() { # the newest commit of the branch this clone follows, or -
-  _new= && cd "$here" && [ ! -e .git ] || set -- $(git for-each-ref --format='%(upstream:remotename) %(upstream:remoteref)' "$(git symbolic-ref -q HEAD || echo -)")
-  [ $# != 2 ] || _new=$(_ask "$1" "$2" | awk -v ref="$2" '$2 == ref { print $1 }')
+_newest() { # the newest commit of the branch this clone follows, or -; at a tag <commit>@<branch>, of the default branch of origin
+  _new= && cd "$here" && [ ! -e .git ] || if _at=$(git symbolic-ref -q HEAD); then set -- $(git for-each-ref --format='%(upstream:remotename) %(upstream:remoteref)' "$_at"); else set -- origin HEAD --symref; fi
+  [ $# -lt 2 ] || _new=$(_ask "$@" | awk -v ref="$2" '$3 == ref { at = $2; sub("refs/heads/", "@", at) } $2 == ref && (at || ref != "HEAD") { print $1 at }')
   echo "${_new:--}"
 }
 _day() { TZ=UTC git show -s --date=format-local:%Y-%m-%d --format=%cd "$1"; } # of a commit
-_offer() ( # <commit> [<commit>]: says that update can take the first; not when the second, or HEAD, has it, or somebody works here
-  [ "$1" != - ] && cd "$here" && set -- "$1" "${2:-$(git rev-parse HEAD)}" && ! git merge-base --is-ancestor "$1" "$2" && git diff --quiet HEAD && [ -z "$(git rev-list -n 1 '@{u}..')" ] || exit 0
+_offer() ( # <commit>[@<branch>] [<commit>]: says that update can take the first; not when the second, or HEAD, has it, or somebody works here
+  case $1 in *@*) _to="$_stands; to take it: git switch ${1#*@}, then" _mine="HEAD --not --remotes --tags" ;; *) _to="to take it:" _mine="@{u}.." ;; esac
+  [ "$1" != - ] && cd "$here" && set -- "${1%%@*}" "${2:-$(git rev-parse HEAD)}" && ! git merge-base --is-ancestor "$1" "$2" && git diff --quiet HEAD && [ -z "$(git rev-list -n 1 $_mine)" ] || exit 0
   _new=$(_day "$1") || :; _old=$(_day "$2") || : # without a fetch this clone has no day of the first
-  echo "RUNME: this tool has a newer version${_new:+, of $_new}${_old:+; this one is of $_old}; to take it: RUNME.cmd update"
+  echo "RUNME: this tool has a newer version${_new:+, of $_new}${_old:+; this one is of $_old}; $_to RUNME.cmd update"
 ) 2>/dev/null
 _tell() { # what is still new now
   _new=$(cat "$_news") && rm -f "$_news" || return
@@ -110,15 +112,13 @@ case "${1-}:$#:${2-}" in
 esac
 if [ "$_word" = update ]; then
   cd "$here" && [ -e .git ] || _die "this folder is not the top folder of a git clone" "take the new version the way you took this one"
-  _old=$(git rev-parse --short HEAD) _new=$(git diff --name-only HEAD | tr '\n' ' ')
+  set -- $(git rev-parse HEAD --symbolic-full-name HEAD); _old=$1 _new=$(git diff --name-only HEAD | tr '\n' ' ')
+  [ "$2" != HEAD ] || _die "$_stands" "git switch $(_newest | sed 's/^-$/<the default branch>/; s/^[^@]*@//'), then RUNME.cmd update"
   [ -z "$_new" ] || _die "these files are changed in this clone: $_new" "commit them, or put them away (git stash)"
-  trap 'git reset -q --hard "$_old"' EXIT
-  trap 'exit 1' HUP INT TERM
+  trap 'git reset -q --hard "$_old"' EXIT; trap 'exit 1' HUP INT TERM
   git pull -q --ff-only || _die "git could not take the new version; this clone is as it was" "read git's message above"
   sh RUNME.cmd install || _die "the new version did not get ready; this clone is as it was" "read the message above, or try again later"
-  trap - EXIT
-  echo "RUNME: this tool is now of $(_day HEAD)" >&2
-  exit
+  trap - EXIT; echo "RUNME: this tool is now of $(_day HEAD)" >&2; exit
 fi
 
 [ -f "$here/se.yaml" ] || _die "there is no se.yaml (not .yml) beside RUNME, in $here" "write one with a section runme: and in it a line run: (see the head of RUNME.cmd)"

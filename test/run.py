@@ -647,10 +647,43 @@ def case_a_dry_run_says_what_update_would_take(box):
     shutil.move(origin, box.folder / "moved")
     out, err = dry()
     assert out == "" and err.startswith("fatal: "), "git says why there is no answer"
-    box.git("checkout", "-q", "--detach")
+    box.git("checkout", "-qb", "mine")
     assert dry() == ("", ""), "this clone follows no branch"
     shutil.rmtree(box.project / ".git")
     assert dry() == ("", ""), "no clone"
+
+
+def case_a_copy_at_a_tag_hears_of_the_new_version_and_how_to_take_it(box):
+    origin = box.published()
+    box.source(VERSION)
+    box.git("branch", "-m", "main", "team/trunk", cwd=origin)  # the default branch needs not be main, and this clone never heard of it
+    box.git("branch", "x/HEAD", cwd=origin)
+    box.git("tag", "v1", cwd=origin)
+    box.git("fetch", "-q", "--tags")
+    box.git("switch", "-q", "--detach", "v1")
+    dry = lambda *installed: (lambda done: (done.returncode, done.stdout, done.stderr))(box.run("update", "--dry-run", *installed))
+    at, way = "this copy stands at a tag or a commit, not on a branch", "git switch team/trunk, then RUNME.cmd update"
+    assert dry() == (0, "", ""), "the tag is the newest"
+    refused(box.run("update"), at, way)
+    box.commit(origin, more="x")
+    word = newer(box, origin).replace("to take it: RUNME.cmd update", f"{at}; to take it: {way}")
+    assert dry() == (0, word, "")
+    assert dry(box.git("rev-parse", "HEAD")) == (0, word, ""), "a program names the commit that it was installed from"
+    assert box.told() == word, "the look of the day says the same"
+    was = box.git("rev-parse", "HEAD")
+    done = box.run("update")
+    refused(done, at, way)
+    assert done.stderr.count("\n") == 1 and box.git("rev-parse", "HEAD") == was and box.git("branch", "--show-current") == ""
+    box.git("commit", "-q", "--allow-empty", "-m", "mine")
+    assert dry() == (0, "", ""), "somebody's own commit is on the tag"
+    box.git("switch", "-q", "--detach", "v1")
+    shutil.move(origin, box.folder / "moved")
+    refused(box.run("update"), at, "git switch <the default branch>, then")
+    shutil.move(box.folder / "moved", origin)
+    box.git("fetch", "-q", "--prune")
+    box.git("switch", "-q", "team/trunk")
+    box.git("reset", "-q", "--hard", "v1")
+    assert box.run("update").returncode == 0 and dry() == (0, "", "") and (box.project / "more").exists(), "the way works"
 
 
 def case_update_takes_the_new_version_and_gets_it_ready(box):
@@ -813,6 +846,12 @@ def windows_an_update_may_replace_the_running_file(box):
     done = subprocess.run(f'cmd /d /s /c ""{box.project}\\RUNME.cmd" update"', cwd=box.folder, env=env, capture_output=True, text=True)
     assert done.returncode == 0 and "this tool is now of" in done.stderr and "recognized" not in done.stderr, (done.returncode, done.stderr)
     assert b"rem longer" in (box.project / "RUNME.cmd").read_bytes()
+    subprocess.run(["git", "switch", "-q", "--detach", "HEAD~"], cwd=box.project, check=True)
+    start = lambda words: subprocess.run(f'cmd /d /s /c ""{box.project}\\RUNME.cmd" {words}"', cwd=box.folder, env=env, capture_output=True, text=True)
+    way = "git switch main, then RUNME.cmd update"
+    refused(start("update"), "this copy stands at a tag", way)
+    done = start("update --dry-run")
+    assert done.returncode == 0 and "this copy stands at a tag" in done.stdout and done.stdout.endswith(way + "\n"), (done.stdout, done.stderr)
 
 
 # --- the runner ---

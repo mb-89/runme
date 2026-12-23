@@ -55,6 +55,9 @@ can ask it: SE does, and shows a star. It names the commit that it was installed
 installed program, when somebody pulled by hand. No network is no line, and git's words on stderr. The line does not come where somebody
 works: with changed files, or a commit of your own on the branch. A new RUNME is not in it, for `update` does not take that.
 
+**A copy at a tag.** It follows no branch (`git switch --detach v1`), so the look takes the default branch of origin. There
+`update` refuses, for it moves no copy off a tag by itself. The refusal and the dry run name the two commands that do.
+
 **The update.** `update` needs a clone without changes. It pulls fast-forward only, then the new RUNME prepares the new
 version. When that fails, or you stop it, the clone goes back, and the version
 stays news: the next try can work.
@@ -75,6 +78,7 @@ removal, and copies without git: a ZIP has no look for the tool and no `update`.
 - A quoted text of another section that goes on at the start of a line with `runme:` is read as the section.
 - RUNME knows only the package names above. Where a program and its package differ, install it in `prepare`.
 - Two first starts at once on a new machine: apt waits, but a start may still refuse. The next start works.
+- `git clone --depth 1 --branch v1` brings no other branch, so the `git switch` that RUNME names fails there. Clone again.
 - `kill -9` during an update leaves the new version. Every commit counts as news, a typo too.
 - A start with stderr closed (`2>&-`) and a `prepare` line fails. `2>/dev/null` works.
 - macOS has stand-ins for `git` and `python3` that open an install window, Windows has one for `python3`. RUNME probably
