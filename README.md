@@ -21,4 +21,7 @@ Use `sh RUNME.cmd` in Git's bash on Windows as well: that bash loses the quotes 
 
 RUNME runs the commands of the project it is in. Read the section before the first start, as you would read a Makefile.
 
+`RUNME.cmd install` installs the tool and does not start it. `RUNME.cmd update` takes its new version, and with
+`--dry-run` it only says what that is. Every other word goes to the tool.
+
 `./RUNME.cmd` in this repository runs the tests. A release is a tag `v<number>`, equal to the line `_version=` in the file.

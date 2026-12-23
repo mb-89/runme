@@ -220,20 +220,21 @@ def case_prepare_runs_before_each_start_in_the_tools_folder_and_talks_on_stderr(
 
 def case_runmes_own_words(box):
     box.yaml("prepare: touch made", "run: sh $here/tool")
-    done = box.run("--runme", "setup")
+    done = box.run("install")
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "") and (box.project / "made").exists()
-    for words in ([], ["help"], ["setup", "install"], ["update", "x"]):
-        refused(box.run("--runme", *words), "after --runme comes one word: setup or update")
-    assert "[setup]" in box.run("setup").stdout, "setup alone is the tool's word"
+    for words in (["install", "x"], ["update", "x"], ["update", "--dry-run", "x"]):
+        refused(box.run(*words), "the words are install, update and update --dry-run")
+    for words in (["setup"], ["x", "install"], ["--runme", "update"], ["--dry-run"], ["install x"]):
+        assert box.run(*words).stdout.splitlines()[1:] == [f"[{w}]" for w in words], "every other word is the tool's"
 
 
-def case_prepare_knows_when_the_person_sets_up_or_updates(box):
+def case_prepare_knows_when_the_person_installs_or_updates(box):
     origin = box.published("prepare: echo word=$RUNME_WORD", "run: env")
-    done = box.run(RUNME_WORD="setup")
+    done = box.run(RUNME_WORD="install")
     assert done.stderr == "word=\n", ("a start, also one inside the prepare of another tool", done.stderr)
-    assert box.run("--runme", "setup").stderr == "word=setup\n"
+    assert box.run("install").stderr == "word=install\n"
     box.commit(origin, more="x")
-    assert box.run("--runme", "update").stderr.startswith("word=setup\nRUNME: this tool is at ")
+    assert box.run("update").stderr.startswith("word=install\nRUNME: this tool is at ")
 
 
 def case_the_tool_gets_the_persons_variables(box):
@@ -477,7 +478,9 @@ def case_no_file_no_section_no_run(box):
 
 # --- the look for new versions ---
 
-NEW = "RUNME: this tool has a newer version; to take it, start RUNME.cmd with: --runme update\n"
+def newer(box, origin):
+    here, there = (box.git("rev-parse", "HEAD", cwd=f)[:7] for f in (box.project, origin))
+    return f"RUNME: this tool has a newer version ({here} here, {there} there); to take it: RUNME.cmd update\n"
 
 
 def case_a_new_version_is_told_once_at_the_next_start(box):
@@ -492,7 +495,7 @@ def case_a_new_version_is_told_once_at_the_next_start(box):
     assert box.terminal().shown == "", "the start does not wait for the look"
     box.news()
     second = box.terminal("w")
-    assert second.shown == NEW, second.shown
+    assert second.shown == newer(box, origin), second.shown
     assert second.stdout.decode().endswith("[w]\n") and second.returncode == 0
     assert box.terminal().shown == "", "told once"
     assert box.git("rev-parse", "HEAD") != box.git("rev-parse", "HEAD", cwd=origin), "nothing changed by itself"
@@ -613,36 +616,64 @@ def case_offline_or_slow_the_start_is_as_fast_and_silent(box):
 
 # --- the updates ---
 
+def case_a_dry_run_says_what_update_would_take(box):
+    origin = box.published("prepare: touch prepared", "run: sh $here/tool")
+    box.source(VERSION + 1)
+    def dry():
+        done = box.run("update", "--dry-run", cwd=box.home)
+        assert done.returncode == 0 and not (box.project / "prepared").exists() and not (box.home / ".cache").exists()
+        return done.stdout, done.stderr
+    assert dry() == ("", ""), "a new RUNME is not what update takes"
+    box.commit(origin, more="x")
+    assert dry() == dry() == (newer(box, origin), "")
+    (box.project / "tool").write_text(TOOL + "# mine\n")
+    assert dry() == ("", ""), "somebody works here"
+    box.commit(box.project)
+    assert dry() == ("", ""), "somebody's own commit is on the branch"
+    box.git("reset", "-q", "--hard", "HEAD~")
+    assert dry()[0] == newer(box, origin)
+    assert box.run("update").returncode == 0
+    (box.project / "prepared").unlink()
+    assert dry() == ("", ""), "taken"
+    shutil.move(origin, box.folder / "moved")
+    out, err = dry()
+    assert out == "" and err.startswith("fatal: "), "git says why there is no answer"
+    box.git("checkout", "-q", "--detach")
+    assert dry() == ("", ""), "this clone follows no branch"
+    shutil.rmtree(box.project / ".git")
+    assert dry() == ("", ""), "no clone"
+
+
 def case_update_takes_the_new_version_and_gets_it_ready(box):
     origin = box.published()
     box.commit(origin, yaml="runme:\n  prepare: echo new >made\n  run: cat $here/made\n")
-    done = box.run("--runme", "update")
+    done = box.run("update")
     assert done.returncode == 0 and "this tool is at" in done.stderr, done.stderr
     assert box.run().stdout == "new\n"
-    assert box.run("--runme", "update").returncode == 0, "a second update has nothing to do"
+    assert box.run("update").returncode == 0, "a second update has nothing to do"
 
 
 def case_an_update_that_fails_leaves_the_old_version_working(box):
     origin = box.published("prepare: cp tool built", "run: sh $here/built")
     (origin / "lock").write_text("1\n")
     box.commit(origin)
-    assert box.run("--runme", "update").returncode == 0
+    assert box.run("update").returncode == 0
     old = box.git("rev-parse", "--short", "HEAD")
     box.commit(origin, lock="2\n", yaml="runme:\n  prepare: echo broken >built; echo 3 >lock; false\n  run: sh $here/built\n")
-    refused(box.run("--runme", "update"), "did not get ready", f"back at {old}")
+    refused(box.run("update"), "did not get ready", f"back at {old}")
     assert box.git("status", "--porcelain", "-uno") == "", "a tracked file that prepare changed is back too"
     assert box.run("old").stdout.endswith("[old]\n")
     assert box.told() == "", "a version that failed is no news"
     box.commit(origin, yaml="runme:\n  run: |\n")
-    refused(box.run("--runme", "update"), f"back at {old}")
+    refused(box.run("update"), f"back at {old}")
     (box.project / "tool").write_text(TOOL + "# mine\n")
-    refused(box.run("--runme", "update"), "changed in this clone: tool")
+    refused(box.run("update"), "changed in this clone: tool")
     box.git("checkout", "-q", "tool")
     shutil.move(origin, box.folder / "moved")
-    refused(box.run("--runme", "update"), "git could not take the new version")
+    refused(box.run("update"), "git could not take the new version")
     assert box.run("old").stdout.endswith("[old]\n")
     shutil.rmtree(box.project / ".git")
-    refused(box.run("--runme", "update"), "not the top folder of a git clone")
+    refused(box.run("update"), "not the top folder of a git clone")
 
 
 def case_an_update_that_is_stopped_goes_back(box):
@@ -650,7 +681,7 @@ def case_an_update_that_is_stopped_goes_back(box):
     old = box.git("rev-parse", "HEAD")
     box.commit(origin, yaml="runme:\n  prepare: touch going; sleep 2; false\n  run: sh $here/tool\n")
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        run = subprocess.Popen([*box.shell.split(), str(box.project / "RUNME.cmd"), "--runme", "update"], env=box.env(), cwd=box.folder,
+        run = subprocess.Popen([*box.shell.split(), str(box.project / "RUNME.cmd"), "update"], env=box.env(), cwd=box.folder,
                                stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True,
                                preexec_fn=lambda: [signal.signal(n, signal.SIG_DFL) for n in (signal.SIGINT, signal.SIGHUP)])
         for _ in range(600):
@@ -769,7 +800,7 @@ def windows_an_update_may_replace_the_running_file(box):
         subprocess.run([*git, "commit", "-qm", "c"], cwd=origin, check=True)
         if not box.project.exists():
             subprocess.run(["git", "clone", "-q", str(origin), str(box.project)], check=True)
-    done = subprocess.run(f'cmd /d /s /c ""{box.project}\\RUNME.cmd" --runme update"', cwd=box.folder, env=env, capture_output=True, text=True)
+    done = subprocess.run(f'cmd /d /s /c ""{box.project}\\RUNME.cmd" update"', cwd=box.folder, env=env, capture_output=True, text=True)
     assert done.returncode == 0 and "this tool is at" in done.stderr and "recognized" not in done.stderr, (done.returncode, done.stderr)
     assert b"rem longer" in (box.project / "RUNME.cmd").read_bytes()
 

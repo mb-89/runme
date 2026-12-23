@@ -33,15 +33,14 @@ from `HOMEDRIVE` and `HOMEPATH`. A tool that looks for the person's folder reads
 So the rule is for `prepare`: write nothing when nothing changed, and put a new file in its place with `mv`. `go build`
 writes nothing when nothing changed. Such a tool also starts from a folder you cannot write.
 
-**`RUNME_WORD` for `prepare`.** Some tools keep a part of themselves in another place, and `update` does not renew that
-part. RUNME cannot know this. So `prepare` finds `RUNME_WORD=setup` after `--runme setup` and `--runme update`, and can
-say what the person must do next. At a start of the tool it is empty.
+**`RUNME_WORD` for `prepare`.** Some tools keep a part of themselves in another place. RUNME cannot know this. So `prepare`
+finds `RUNME_WORD=install` in an install and in an update, and puts that part there. At a start of the tool it is empty.
 
 **The output of an install.** RUNME prints one line for each program it installs. What the package manager says shows only
 when the program is still missing after it.
 
-**The words.** All words go to the tool. Only when the first word is `--runme` the next one is RUNME's: `setup` or
-`update`. So SE keeps `RUNME setup install`. On Windows the words travel in a variable, and RUNME splits them by Windows'
+**The words.** `install` and `update` are RUNME's when they stand first. All other words go to the tool, so a tool cannot
+have a command of these two names. On Windows the words travel in a variable, and RUNME splits them by Windows'
 rules: Git's bash would expand `*` and drop a `'`.
 
 **The look for new versions.** Once a day, in the background, and the next start tells you. The tool's source is the branch
@@ -50,6 +49,10 @@ RUNME's own source is its repository, at the highest tag `v<number>` of at most 
 not in the section, so a project cannot point it elsewhere. A new RUNME is told once for each version, without a command:
 only the tool's maintainer can take it, and a user gets it with the tool. The look never asks for a password, gives up
 after 10 seconds of silence, and never stops the tool. git sends no data about you; the server sees your address.
+
+**The dry run.** `update --dry-run` looks now and prints a line when `update` has something to take, else nothing. A program
+can ask it: SE does, and shows a star. No network is no line, and git's words on stderr. The line does not come where somebody
+works: with changed files, or a commit of your own on the branch. A new RUNME is not in it, for `update` does not take that.
 
 **The update.** `update` needs a clone without changes. It pulls fast-forward only, then the new RUNME prepares the new
 version. When that fails, or you stop it, the clone goes back.

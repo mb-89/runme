@@ -37,16 +37,16 @@ setlocal EnableDelayedExpansion
 # other YAML there. Put a longer command in a script.
 # Both lines are for sh, with one rule: a variable is one word without quotes, and a * stays a *. $here is this folder.
 # Another start may read the tool while prepare: runs. So prepare: is quick and writes nothing when nothing changed, it
-# puts a new file in its place with mv, and it does not change what git tracks. After --runme setup and update it finds
-# RUNME_WORD=setup, else RUNME_WORD is empty: so it can say what the person must do next with a new version.
-# RUNME's own words follow --runme: setup (install and prepare, do not run the tool) and update (take the new version of
-# the tool). RUNME looks for new versions at most once a day, in the background, and tells you at the next start. It
-# never does so in CI, without a terminal, or with RUNME_NO_CHECK=1. It changes nothing by itself.
+# puts a new file in its place with mv, and it does not change what git tracks. In an install and an update it finds
+# RUNME_WORD=install, else RUNME_WORD is empty: there it can put parts of the tool in other places.
+# Two first words are RUNME's own: install (install and prepare, do not run the tool) and update (take the new version of
+# the tool and install it; with --dry-run it only says what it would take). RUNME also looks for one once a day, in the
+# background, and only tells you at the next start: never in CI, without a terminal, or with RUNME_NO_CHECK=1.
 _cr=
 [ -z "$_cr" ] || { echo "RUNME: refused: RUNME.cmd has Windows line ends; remedy: add the line /RUNME.cmd text eol=lf to .gitattributes and take the file again" >&2; exit 2; } #
 { # sh reads this block to its end before it starts, so the file may change while it runs
 set -eu
-_version=1
+_version=2
 _source=https://github.com/mb-89/runme
 _die() { echo "RUNME: refused: $1; remedy: $2" >&2; exit 2; }
 _has() { command -v "$1" >/dev/null 2>&1; }
@@ -58,7 +58,7 @@ while [ -h "$_me" ]; do
 done
 here=$(CDPATH='' cd -- "$(dirname -- "$_me")" && pwd)
 PATH="$PATH:${HOME-}/.local/bin" # uv goes there
-_pm=
+_pm= _word=
 case $(uname -s) in
   MINGW* | MSYS*)
     _pm=winget here=$(cygpath -m "$here")
@@ -84,28 +84,28 @@ _ask() { # <address> <ref>: that ref there; asks nobody for a password, and give
     GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -oBatchMode=yes -oConnectTimeout=10" \
     git ls-remote "$1" "$2" </dev/null
 }
-_look() { # the newest commit of the branch this clone follows, or -, and the newest version of RUNME
-  cd "$here" && _new=
-  if [ -e .git ] && _ref=$(git symbolic-ref -q HEAD) && _remote=$(git config "branch.${_ref#refs/heads/}.remote") &&
-    _ref=$(git config "branch.${_ref#refs/heads/}.merge"); then
-    _new=$(_ask "$_remote" "$_ref" | awk -v ref="$_ref" '$2 == ref { print $1 }')
-  fi
-  echo "${_new:--} $(_ask "$_source" 'refs/tags/v*' | cut -f 2 | sed -n 's|^refs/tags/v\([0-9]\{1,4\}\)$|\1|p' | sort -n | tail -n 1)"
+_newest() { # the newest commit of the branch this clone follows, or -
+  _new= && cd "$here" && [ ! -e .git ] || set -- $(git for-each-ref --format='%(upstream:remotename) %(upstream:remoteref)' "$(git symbolic-ref -q HEAD || echo -)")
+  [ $# != 2 ] || _new=$(_ask "$1" "$2" | awk -v ref="$2" '$2 == ref { print $1 }')
+  echo "${_new:--}"
 }
+_offer() ( # <commit>: says that update can take it; not when this clone knows it, or somebody works here
+  [ "$1" != - ] && cd "$here" && ! git cat-file -e "$1" && git diff --quiet HEAD && [ -z "$(git rev-list -n 1 '@{u}..')" ] || exit 0
+  echo "RUNME: this tool has a newer version ($(git rev-parse --short=7 HEAD) here, $(printf %.7s "$1") there); to take it: RUNME.cmd update"
+) 2>/dev/null
 _tell() { # what is still new now
   _new=$(cat "$_news") && rm -f "$_news" || return
-  [ "${_new% *}" = - ] || git -C "$here" cat-file -e "${_new% *}" ||
-    echo "RUNME: this tool has a newer version; to take it, start RUNME.cmd with: --runme update"
+  _offer "${_new% *}"
   _new=${_new#* }
   [ "${_new:-0}" -le $_version ] || [ "$_new" = "$(cat "$_news.told")" ] || {
-    echo "$_new" >"$_news.told"
-    echo "RUNME: version $_new of RUNME is out, this is $_version; for the maintainer of this tool: $_source"; }
+    echo "$_new" >"$_news.told" && echo "RUNME: version $_new of RUNME is out, this is $_version; for the maintainer of this tool: $_source"; }
 }
 
-_word=
-if [ "${1-}" = --runme ]; then
-  case "$# ${2-}" in "2 setup" | "2 update") _word=$2 ;; *) _die "after --runme comes one word: setup or update" "write one of them; without --runme every word goes to the tool" ;; esac
-fi
+case "${1-}:$#:${2-}" in
+  install:1: | update:1:) _word=$1 ;;
+  update:2:--dry-run) _offer "$(_newest)"; exit ;;
+  install:* | update:*) _die "the words are install, update and update --dry-run" "write one of them; every other first word goes to the tool" ;;
+esac
 if [ "$_word" = update ]; then
   cd "$here"
   [ -e .git ] || _die "this folder is not the top folder of a git clone" "take the new version the way you took this one"
@@ -115,7 +115,7 @@ if [ "$_word" = update ]; then
   trap 'git reset -q --hard "$_old"' EXIT
   trap 'exit 1' HUP INT TERM
   git pull -q --ff-only || _die "git could not take the new version; this clone is at $_old as before" "read git's message above"
-  sh RUNME.cmd --runme setup || _die "the new version did not get ready; this clone is back at $_old" "read the message above, or try again later"
+  sh RUNME.cmd install || _die "the new version did not get ready; this clone is back at $_old" "read the message above, or try again later"
   trap - EXIT
   echo "RUNME: this tool is at $(git log -1 --format='%h, %cs')" >&2
   exit
@@ -181,7 +181,7 @@ _get() { # <program>: installs it
 }
 for _p in $(_value need); do _has "$_p" || { _path; _has "$_p"; } || _get "$_p"; done
 _prepare=$(_value prepare)
-[ -z "$_prepare" ] || (cd "$here" && RUNME_WORD=$_word sh -fc "IFS=; $_prepare") </dev/null >&2 ||
+[ -z "$_prepare" ] || (cd "$here" && RUNME_WORD=${_word:+install} sh -fc "IFS=; $_prepare") </dev/null >&2 ||
   _die "the prepare line of se.yaml failed: $_prepare" "read the message above"
 [ -z "$_word" ] || exit 0
 
@@ -190,7 +190,7 @@ if [ -t 2 ] && [ -z "${CI-}${RUNME_NO_CHECK-}" ] && _has git; then
   _today=$(date +%Y-%m-%d)
   if [ "$(cat "$_news.day" 2>/dev/null)" != "$_today" ] && (mkdir -p "${_news%/*}" && echo "$_today" >"$_news.day") 2>/dev/null; then
     # Of nobody and deaf to HUP: the tool does not get it as a child, and it lives on when the terminal closes.
-    (trap '' HUP; (_look >"$_news.new" && mv -f "$_news.new" "$_news") </dev/null >/dev/null 2>&1 &)
+    (trap '' HUP; (echo "$(_newest) $(_ask "$_source" 'refs/tags/v*' | cut -f 2 | sed -n 's|^refs/tags/v\([0-9]\{1,4\}\)$|\1|p' | sort -n | tail -n 1)" >"$_news.new" && mv -f "$_news.new" "$_news") </dev/null >/dev/null 2>&1 &)
   fi
 fi
 _run=$(_value run)
