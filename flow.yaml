@@ -1,0 +1,2 @@
+# The settings of the flow for this project; `node .flow/flow.html settings` lists each one with its value.
+runner_check: test.yml
